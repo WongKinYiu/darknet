@@ -58,17 +58,29 @@ static inline float hardtan_activate(float x)
     return x;
 }
 static inline float linear_activate(float x){return x;}
-static inline float logistic_activate(float x){return 1.f/(1.f + expf(-x));}
-static inline float loggy_activate(float x){return 2.f/(1.f + expf(-x)) - 1;}
+/* expf() of an argument > 88.72 overflows. With -ffast-math (finite-math-only) or MSVC /fp:fast
+   the vectorised expf returns NaN instead of inf, so 1/(1+expf(-x)) would be NaN for x < -88.7.
+   Clamping the argument gives the same finite result (6e-39 -> 0 after flush-to-zero)
+   on every compiler and flag set; the GPU kernels return exactly 0 there. */
+static inline float dn_expf(float x) { return expf(x < 88.f ? x : 88.f); }
+static inline float logistic_activate(float x){return 1.f/(1.f + dn_expf(-x));}
+static inline float loggy_activate(float x){return 2.f/(1.f + dn_expf(-x)) - 1;}
 static inline float relu_activate(float x){return x*(x>0);}
 static inline float relu6_activate(float x) { return min_val_cmp(max_val_cmp(x, 0), 6); }
-static inline float elu_activate(float x){return (x >= 0)*x + (x < 0)*(expf(x)-1);}
-static inline float selu_activate(float x) { return (x >= 0)*1.0507f*x + (x < 0)*1.0507f*1.6732f*(expf(x) - 1); }
+/* select, not (x >= 0)*x + (x < 0)*(expf(x)-1): that is 0*inf = NaN for x > 88 (same on the GPU) */
+static inline float elu_activate(float x){return (x >= 0) ? x : (expf(x)-1);}
+static inline float selu_activate(float x) { return (x >= 0) ? 1.0507f*x : 1.0507f*1.6732f*(expf(x) - 1); }
 static inline float relie_activate(float x){return (x>0) ? x : .01f*x;}
 static inline float ramp_activate(float x){return x*(x>0)+.1f*x;}
 static inline float leaky_activate(float x){return (x>0) ? x : .1f*x;}
 //static inline float tanh_activate(float x){return (expf(2*x)-1)/(expf(2*x)+1);}
-static inline float tanh_activate(float x) { return (2 / (1 + expf(-2 * x)) - 1); }
+static inline float tanh_activate(float x) { return (2 / (1 + dn_expf(-2 * x)) - 1); }
+static inline float gelu_erf_activate(float x) { return 0.5f * x * (1.f + erff(x * 0.70710678118654752f)); }
+static inline float hard_sigmoid_activate(float x) { const float t = x + 3.f; return (t < 0 ? 0 : t > 6 ? 6 : t) / 6.f; }
+static inline float hard_swish_activate(float x) { return x * hard_sigmoid_activate(x); }
+static inline float gelu_erf_gradient(float x) { return 0.5f * (1.f + erff(x * 0.70710678118654752f)) + x * expf(-0.5f * x * x) * 0.39894228040143268f; }
+static inline float hard_swish_gradient(float x) { return x < -3.f ? 0.f : x > 3.f ? 1.f : (2.f * x + 3.f) / 6.f; }
+static inline float hard_sigmoid_gradient(float x) { return (x > -3.f && x < 3.f) ? 1.f / 6.f : 0.f; }
 static inline float gelu_activate(float x) { return (0.5*x*(1 + tanhf(0.797885*x + 0.035677*powf(x, 3)))); }
 static inline float softplus_activate(float x, float threshold) {
     if (x > threshold) return x;                // too large
@@ -120,7 +132,7 @@ static inline float ramp_gradient(float x){return (x>0)+.1f;}
 static inline float leaky_gradient(float x){return (x>0) ? 1 : .1f;}
 static inline float tanh_gradient(float x){return 1-x*x;}
 
-static inline float sech(float x) { return 2 / (expf(x) + expf(-x)); }
+static inline float sech(float x) { return 2 / (dn_expf(x) + dn_expf(-x)); }
 static inline float gelu_gradient(float x) {
     const float x3 = powf(x, 3);
     return 0.5*tanhf(0.0356774*x3 + 0.797885*x) + (0.0535161*x3 + 0.398942*x) * powf(sech(0.0356774*x3 + 0.797885*x), 2) + 0.5;

@@ -542,7 +542,9 @@ static inline __int32 _mm256_extract_epi32(__m256i a, const int index) {
 #endif
 
 static inline float _dn_castu32_f32(uint32_t a) {
-    return *((float *)&a);
+    float f;                       /* memcpy instead of type punning (strict aliasing) */
+    memcpy(&f, &a, sizeof(f));
+    return f;
 }
 
 static inline float _mm256_extract_float32(__m256 a, const int index) {
@@ -557,7 +559,9 @@ static inline float _mm256_extract_float32(__m256 a, const int index) {
 #include <cpuid.h>
 
 static inline float _dn_castu32_f32(uint32_t a) {
-    return *((float *)&a);
+    float f;                       /* memcpy instead of type punning (strict aliasing) */
+    memcpy(&f, &a, sizeof(f));
+    return f;
 }
 
 static inline float _mm256_extract_float32(__m256 a, const int index) {
@@ -1049,11 +1053,15 @@ void convolution_2d(int w, int h, int ksize, int n, int c, int pad, int stride,
     //all256_last_zero.m256i_i32[7] = 0;
     __m256i all256_last_zero =
         _mm256_set_epi32(0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0x0);
+    (void)all256_last_zero;   /* -Wunused */
 
     __m256i idx256 = _mm256_set_epi32(0, 7, 6, 5, 4, 3, 2, 1);
+    (void)idx256;   /* -Wunused */
     //__m256 all256_sing1 = _mm256_set1_ps(0x80000000);
     __m256 all256_one = _mm256_set1_ps(1);
+    (void)all256_one;   /* -Wunused */
     __m256i all256i_one = _mm256_set1_epi32(1);
+    (void)all256i_one;   /* -Wunused */
 
     ///__m256i src256 = _mm256_loadu_si256((__m256i *)(&src[i]));
     ///__m256i result256 = _mm256_and_si256(src256, all256_sing1); // check sign in 8 x 32-bit floats
@@ -1073,7 +1081,6 @@ void convolution_2d(int w, int h, int ksize, int n, int c, int pad, int stride,
                 for (x = 0; x < w-8; x+=8)
                 {
                     int const output_index = fil*w*h + y*w + x;
-                    float sum = 0;
                     __m256 sum256 = _mm256_set1_ps(0);
 
                     for (chan = 0; chan < c; ++chan) {
@@ -1646,6 +1653,7 @@ void im2col_cpu_custom_bin(float* data_im,
     if (height_col == height && width_col == width && stride == 1 && pad == 1 && is_fma_avx2())
     {
         __m256i all256_sing1 = _mm256_set_epi32(0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000);
+        (void)all256_sing1;   /* -Wunused */
         __m256 float_zero256 = _mm256_set1_ps(0.00);
 
         int new_ldb = bit_align;
@@ -1867,6 +1875,29 @@ void transpose_block_SSE4x4(float *A, float *B, const int n, const int m,
 }
 
 
+/* one output of a max-pool window, exactly as the generic scalar path computes it */
+static inline void maxpool_point_scalar(const float *src, float *dst, int *indexes, int size, int w, int h,
+    int out_w, int out_h, int c, int w_offset, int h_offset, int stride, int b, int k, int i, int j)
+{
+    int n, m;
+    int out_index = j + out_w*(i + out_h*(k + c*b));
+    float max = -FLT_MAX;
+    int max_i = -1;
+    for (n = 0; n < size; ++n) {
+        for (m = 0; m < size; ++m) {
+            int cur_h = h_offset + i*stride + n;
+            int cur_w = w_offset + j*stride + m;
+            int index = cur_w + w*(cur_h + h*(k + b*c));
+            int valid = (cur_h >= 0 && cur_h < h && cur_w >= 0 && cur_w < w);
+            float val = (valid != 0) ? src[index] : -FLT_MAX;
+            max_i = (val > max) ? index : max_i;
+            max = (val > max) ? val : max;
+        }
+    }
+    dst[out_index] = max;
+    if (indexes) indexes[out_index] = max_i;
+}
+
 void forward_maxpool_layer_avx(float *src, float *dst, int *indexes, int size, int w, int h, int out_w, int out_h, int c,
     int pad, int stride, int batch)
 {
@@ -1884,7 +1915,13 @@ void forward_maxpool_layer_avx(float *src, float *dst, int *indexes, int size, i
                 j = 0;
 
                 if(stride == 1 && is_avx() == 1) {
-                    for (j = 0; j < out_w - 8 - (size - 1); j += 8) {
+                    /* the 8-lane loop checks only lane 0's bounds, so it starts where every lane's window
+                       is inside the row (w_offset < 0 for size >= 3, e.g. SPP 5/9/13); the leading outputs
+                       use the scalar code. */
+                    const int j_start = (w_offset < 0) ? -w_offset : 0;
+                    for (j = 0; j < j_start && j < out_w; ++j)
+                        maxpool_point_scalar(src, dst, indexes, size, w, h, out_w, out_h, c, w_offset, h_offset, stride, b, k, i, j);
+                    for (j = j_start; j < out_w - 8 - (size - 1); j += 8) {
                         int out_index = j + out_w*(i + out_h*(k + c*b));
                         __m256 max256 = _mm256_set1_ps(-FLT_MAX);
                         for (n = 0; n < size; ++n) {
@@ -1992,9 +2029,11 @@ void gemm_nn_fast(int M, int N, int K, float ALPHA,
     float *B, int ldb,
     float *C, int ldc)
 {
-    int i, j, k;
+    int i;
+    /* j and k are declared inside the loop: private to each OpenMP thread */
     #pragma omp parallel for
     for (i = 0; i < M; ++i) {
+        int j, k;
         for (k = 0; k < K; ++k) {
             PUT_IN_REGISTER float A_PART = ALPHA*A[i*lda + k];
             for (j = 0; j < N; ++j) {
@@ -2038,8 +2077,8 @@ void gemm_nn_bin_32bit_packed(int M, int N, int K, float ALPHA,
 void convolution_2d(int w, int h, int ksize, int n, int c, int pad, int stride,
     float *weights, float *input, float *output, float *mean)
 {
-    const int out_h = (h + 2 * pad - ksize) / stride + 1;    // output_height=input_height for stride=1 and pad=1
-    const int out_w = (w + 2 * pad - ksize) / stride + 1;    // output_width=input_width for stride=1 and pad=1
+    //const int out_h = (h + 2 * pad - ksize) / stride + 1;    // output_height=input_height for stride=1 and pad=1
+    //const int out_w = (w + 2 * pad - ksize) / stride + 1;    // output_width=input_width for stride=1 and pad=1
     //int i, f, j;
 
     int fil;

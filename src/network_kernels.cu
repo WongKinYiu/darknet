@@ -1,3 +1,5 @@
+#include "xv_trt.h"
+#include "xv_ops_layer.h"
 #include "dark_cuda.h"
 
 #include <stdio.h>
@@ -5,6 +7,7 @@
 #include <assert.h>
 
 #include "network.h"
+#include "infer_opt.h"
 #include "image.h"
 #include "data.h"
 #include "utils.h"
@@ -57,6 +60,43 @@ int time_comparator(const void *pa, const void *pb)
     return 0;
 }
 
+/* DARKNET_LAYER_PROF=1 - GPU time per layer type of the inference forward passes (cudaEvent pairs, own events
+   so DARKNET_PROF stage timers inside layers still work); printed by dn_layer_prof_report() (detector valid) */
+static int dn_lp_on = -1;
+static cudaEvent_t dn_lp_ev[2];
+static double dn_lp_ms[64];
+static long long dn_lp_n[64];
+static double dn_lp_conv_ms[2];   /* conv: [FP32 path, FP16 path] */
+extern "C" int dn_layer_prof_enabled(void)
+{
+    if (dn_lp_on < 0) {
+        dn_lp_on = getenv("DARKNET_LAYER_PROF") != NULL;
+        if (dn_lp_on) { cudaEventCreate(&dn_lp_ev[0]); cudaEventCreate(&dn_lp_ev[1]); }
+    }
+    return dn_lp_on;
+}
+extern "C" void dn_layer_prof_begin(void) { cudaEventRecord(dn_lp_ev[0], get_cuda_stream()); }
+extern "C" void dn_layer_prof_end(const layer *l)
+{
+    float ms = 0;
+    cudaEventRecord(dn_lp_ev[1], get_cuda_stream());
+    cudaEventSynchronize(dn_lp_ev[1]);
+    cudaEventElapsedTime(&ms, dn_lp_ev[0], dn_lp_ev[1]);
+    dn_lp_ms[(int)l->type & 63] += ms; dn_lp_n[(int)l->type & 63]++;
+    if (l->type == CONVOLUTIONAL) dn_lp_conv_ms[((l->c / l->groups) % 8 == 0 && l->n % 8 == 0 && l->groups <= 1 && l->size > 1) ? 1 : 0] += ms;
+}
+extern "C" void dn_layer_prof_report(int images)
+{
+    int t;
+    double tot = 0;
+    if (dn_lp_on <= 0 || images <= 0) return;
+    for (t = 0; t < 64; ++t) tot += dn_lp_ms[t];
+    fprintf(stderr, "DARKNET_LAYER_PROF: GPU forward %.3f ms per image\n", tot / images);
+    for (t = 0; t < 64; ++t) if (dn_lp_ms[t] > 0)
+        fprintf(stderr, "  %-16s %7.3f ms/img %5.1f%%  (%lld calls)\n", get_layer_string((LAYER_TYPE)t), dn_lp_ms[t] / images, 100 * dn_lp_ms[t] / tot, dn_lp_n[t]);
+    fprintf(stderr, "  conv FP32-path %.3f / FP16-eligible %.3f ms/img\n", dn_lp_conv_ms[0] / images, dn_lp_conv_ms[1] / images);
+}
+
 void forward_network_gpu(network net, network_state state)
 {
     static time_benchmark_layers *avg_time_per_layer = NULL;
@@ -72,6 +112,7 @@ void forward_network_gpu(network net, network_state state)
 
     //printf("\n");
     state.workspace = net.workspace;
+    if (!state.train) ++dn_fwd_pass;   /* DARKNET_FP16_SHARE validity of the FP16 output copies */
     int i;
     for(i = 0; i < net.n; ++i){
         state.index = i;
@@ -83,8 +124,11 @@ void forward_network_gpu(network net, network_state state)
         if (net.benchmark_layers) {
             start_time = get_time_point();
         }
+        const int lp = dn_layer_prof_enabled();
+        if (lp) dn_layer_prof_begin();
 
         l.forward_gpu(l, state);
+        if (lp) dn_layer_prof_end(&l);
 
         if (net.benchmark_layers) {
             CHECK_CUDA(cudaDeviceSynchronize());
@@ -297,6 +341,102 @@ void update_network_gpu(network net)
     }
 }
 
+/* ---- mixed-precision training with dynamic loss scaling ([net] mixed_precision=1) ----
+   The loss layers multiply their delta by net.loss_scale and the update functions divide by it (FP16
+   gradients stay representable). Before each update all accumulated gradients are checked: on Inf/NaN the
+   update is skipped, the gradient buffers are cleared (darknet keeps momentum in the same buffers, so the
+   momentum of that step is lost) and the scale is halved; after loss_scale_growth_interval successful
+   updates the scale is doubled. */
+typedef void (*dn_buf_fn)(float *buf, size_t n, void *ctx);
+
+static void dn_layer_update_buffers(layer *l, dn_buf_fn fn, void *ctx)
+{
+    if (!l) return;
+    switch (l->type) {
+    case CONVOLUTIONAL:
+        if (l->wgen) {   /* re-parameterised kernel - the generator tensor gradients (src/conv_wgen.c) */
+            int k;
+            for (k = 0; k < l->wgen_nt; ++k) if (l->wgen_g_gpu[k]) fn(l->wgen_g_gpu[k], l->wgen_n[k], ctx);
+        } else fn(l->weight_updates_gpu, l->nweights, ctx);
+        if (!l->nobias) fn(l->bias_updates_gpu, l->n, ctx);
+        if (l->batch_normalize) fn(l->scale_updates_gpu, l->n, ctx);
+        break;
+    case CONNECTED:
+        fn(l->weight_updates_gpu, (size_t)l->inputs * l->outputs, ctx);
+        fn(l->bias_updates_gpu, l->outputs, ctx);
+        if (l->batch_normalize) fn(l->scale_updates_gpu, l->outputs, ctx);
+        break;
+    case BATCHNORM:
+        fn(l->bias_updates_gpu, l->c, ctx);
+        fn(l->scale_updates_gpu, l->c, ctx);
+        break;
+    case CRNN:
+        dn_layer_update_buffers(l->input_layer, fn, ctx); dn_layer_update_buffers(l->self_layer, fn, ctx);
+        dn_layer_update_buffers(l->output_layer, fn, ctx);
+        break;
+    case RNN:
+        dn_layer_update_buffers(l->input_layer, fn, ctx); dn_layer_update_buffers(l->self_layer, fn, ctx);
+        dn_layer_update_buffers(l->output_layer, fn, ctx);
+        break;
+    case GRU:
+        dn_layer_update_buffers(l->input_z_layer, fn, ctx); dn_layer_update_buffers(l->state_z_layer, fn, ctx);
+        dn_layer_update_buffers(l->input_r_layer, fn, ctx); dn_layer_update_buffers(l->state_r_layer, fn, ctx);
+        dn_layer_update_buffers(l->input_h_layer, fn, ctx); dn_layer_update_buffers(l->state_h_layer, fn, ctx);
+        break;
+    case LSTM:
+    case CONV_LSTM:
+        dn_layer_update_buffers(l->wf, fn, ctx); dn_layer_update_buffers(l->wi, fn, ctx);
+        dn_layer_update_buffers(l->wg, fn, ctx); dn_layer_update_buffers(l->wo, fn, ctx);
+        dn_layer_update_buffers(l->uf, fn, ctx); dn_layer_update_buffers(l->ui, fn, ctx);
+        dn_layer_update_buffers(l->ug, fn, ctx); dn_layer_update_buffers(l->uo, fn, ctx);
+        if (l->type == CONV_LSTM && l->peephole) {
+            dn_layer_update_buffers(l->vf, fn, ctx); dn_layer_update_buffers(l->vi, fn, ctx);
+            dn_layer_update_buffers(l->vo, fn, ctx);
+        }
+        break;
+    default:   /* shortcut weights, implicit, local, ... */
+        if (l->weight_updates_gpu && l->nweights > 0) fn(l->weight_updates_gpu, l->nweights, ctx);
+        break;
+    }
+}
+
+static void dn_check_buf(float *buf, size_t n, void *ctx) { if (buf && n) check_nonfinite_ongpu(buf, n, (int *)ctx); }
+static void dn_zero_buf(float *buf, size_t n, void *ctx) { (void)ctx; if (buf && n) fill_ongpu((int)n, 0, buf, 1); }
+
+int network_gradients_nonfinite_gpu(network net)
+{
+    int i, flag = 0;
+    if (!net.nonfinite_flag_gpu) return 0;
+    CHECK_CUDA(cudaMemsetAsync(net.nonfinite_flag_gpu, 0, sizeof(int), get_cuda_stream()));
+    for (i = 0; i < net.n; ++i) if (net.layers[i].train) dn_layer_update_buffers(&net.layers[i], dn_check_buf, net.nonfinite_flag_gpu);
+    CHECK_CUDA(cudaMemcpyAsync(&flag, net.nonfinite_flag_gpu, sizeof(int), cudaMemcpyDeviceToHost, get_cuda_stream()));
+    CHECK_CUDA(cudaStreamSynchronize(get_cuda_stream()));
+    return flag;
+}
+
+void update_network_gpu_mixed_precision(network net)
+{
+    float *st = net.loss_scale_state;
+    cuda_set_device(net.gpu_index);
+    if (network_gradients_nonfinite_gpu(net)) {
+        int i;
+        const float old = st[0];
+        for (i = 0; i < net.n; ++i) dn_layer_update_buffers(&net.layers[i], dn_zero_buf, NULL);
+        st[0] = (st[0] * 0.5f < 1.f) ? 1.f : st[0] * 0.5f;
+        st[1] = 0;
+        st[2] += 1;
+        printf("\n mixed precision: gradient overflow at iteration %lld -> update skipped, loss_scale %g -> %g \n",
+            (long long)get_current_iteration(net), old, st[0]);
+        return;
+    }
+    update_network_gpu(net);
+    st[1] += 1;
+    if (net.loss_scale_growth_interval > 0 && st[1] >= net.loss_scale_growth_interval) {
+        if (st[0] < 16777216.f) st[0] *= 2.f;   /* cap 2^24 */
+        st[1] = 0;
+    }
+}
+
 void forward_backward_network_gpu(network net, float *x, float *y)
 {
     network_state state;
@@ -305,6 +445,9 @@ void forward_backward_network_gpu(network net, float *x, float *y)
     int x_size = get_network_input_size(net)*net.batch;
     int y_size = get_network_output_size(net)*net.batch;
     if(net.layers[net.n-1].truths) y_size = net.layers[net.n-1].truths*net.batch;
+    static int st = -1;   /* DARKNET_STEP_TIME=1 */
+    if (st < 0) st = getenv("DARKNET_STEP_TIME") != NULL;
+    const double tp0 = st ? what_time_is_it_now() : 0;
     if(!*net.input_gpu){
         *net.input_gpu = cuda_make_array(x, x_size);
         *net.truth_gpu = cuda_make_array(y, y_size);
@@ -312,6 +455,7 @@ void forward_backward_network_gpu(network net, float *x, float *y)
         cuda_push_array(*net.input_gpu, x, x_size);
         cuda_push_array(*net.truth_gpu, y, y_size);
     }
+    if (st) { cudaStreamSynchronize(get_cuda_stream()); fprintf(stderr, "STEP-TIME ms: push input %.1f\n", 1e3 * (what_time_is_it_now() - tp0)); }
     state.input = *net.input_gpu;
     state.delta = 0;
     if (net.adversarial) {
@@ -639,6 +783,27 @@ void sync_nets(network *nets, int n, int interval)
     free(threads);
 }
 
+/* DDP training step (official YOLOv7 multi-GPU): every GPU trains its part of the batch; gradients are
+   summed and BN statistics optionally synchronised inside the optimiser / BN layers (src/ddp.c) - no weight sync */
+float train_networks_ddp(network *nets, int n, data d)
+{
+    int i;
+    pthread_t *threads = (pthread_t *)calloc(n, sizeof(pthread_t));
+    float *errors = (float *)calloc(n, sizeof(float));
+    float sum = 0;
+    for (i = 0; i < n; ++i) {
+        data p = get_data_part(d, i, n);
+        threads[i] = train_network_in_thread(nets[i], p, errors + i);
+    }
+    for (i = 0; i < n; ++i) {
+        pthread_join(threads[i], 0);
+        sum += errors[i];
+    }
+    free(threads);
+    free(errors);
+    return sum / n;
+}
+
 float train_networks(network *nets, int n, data d, int interval)
 {
     int i;
@@ -679,7 +844,7 @@ float train_networks(network *nets, int n, data d, int interval)
 float *get_network_output_layer_gpu(network net, int i)
 {
     layer l = net.layers[i];
-    if(l.type != REGION && l.type != YOLO && (*net.cuda_graph_ready) == 0) cuda_pull_array(l.output_gpu, l.output, l.outputs*l.batch);
+    if(l.type != REGION && l.type != YOLO && l.type != YOLO_AF && (*net.cuda_graph_ready) == 0) cuda_pull_array(l.output_gpu, l.output, l.outputs*l.batch);
     return l.output;
 }
 
@@ -688,6 +853,90 @@ float *get_network_output_gpu(network net)
     int i;
     for(i = net.n-1; i > 0; --i) if(net.layers[i].type != COST) break;
     return get_network_output_layer_gpu(net, i);
+}
+
+/* DARKNET_CUDA_GRAPH=1 - inference forward passes replayed from CUDA graphs, one per (network, w, h, batch):
+   the first pass of a shape runs normally (lazy allocations), the second is captured on darknet's stream and every
+   later pass launches the graph. resize_network / set_batch_network bump dn_net_generation (buffers move), which
+   retires the graphs of older generations. The [yolo] outputs are copied to pinned host buffers inside the graph.
+   Disabled while DARKNET_PROF / DARKNET_LAYER_PROF are on (their event syncs cannot be captured). */
+#define DN_GRAPH_MAX 64
+typedef struct { const void *key; int w, h, batch, gen, warm; cudaGraphExec_t exec; } dn_graph_ent;
+static dn_graph_ent dn_graphs[DN_GRAPH_MAX];
+extern "C" int dn_cuda_graph_enabled(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DARKNET_CUDA_GRAPH");
+        v = e ? atoi(e) : DN_CUDA_GRAPH_DEFAULT;
+        if (getenv("DARKNET_PROF") || getenv("DARKNET_LAYER_PROF")) v = 0;
+    }
+    return v;
+}
+
+/* layer types whose inference forward only enqueues work on darknet's stream (async copies to pinned buffers), i.e.
+   can be captured; anything else (e.g. synchronous host pulls of region / detection layers) disables auto graphs */
+static int dn_net_capturable(const network *net)
+{
+    static const void *key = NULL;
+    static int ok = 0;
+    int i;
+    if (key == (const void *)net->layers) return ok;
+    ok = 1;
+    for (i = 0; i < net->n && ok; ++i) {
+        const layer *l = &net->layers[i];
+        switch (l->type) {
+        case CONVOLUTIONAL: if (l->xnor || l->binary || l->deform || l->assisted_excitation) ok = 0; break;
+        case YOLO: if (!l->pinned_n) ok = 0; break;
+        case ROUTE: case SHORTCUT: case MAXPOOL: case UPSAMPLE: case IMPLICIT: case SCALE_CHANNELS: case ACTIVE:
+        case BATCHNORM: case SPACE_TO_DEPTH: case EMPTY: case DROPOUT: break;
+        default: ok = 0;
+        }
+    }
+    key = net->layers;
+    return ok;
+}
+
+static float *network_predict_gpu_graph(network net, network_state state, int size)
+{
+    int i, slot = -1, empty = -1;
+    for (i = 0; i < DN_GRAPH_MAX; ++i) {
+        dn_graph_ent *g = &dn_graphs[i];
+        if (g->key && g->gen != dn_net_generation) {   /* retired: buffers of an older resize */
+            if (g->exec) cudaGraphExecDestroy(g->exec);
+            memset(g, 0, sizeof(*g));
+        }
+        if (!g->key) { if (empty < 0) empty = i; continue; }
+        if (g->key == (const void *)net.layers && g->w == net.w && g->h == net.h && g->batch == net.batch) slot = i;
+    }
+    if (slot < 0) {
+        if (empty < 0) error("CUDA graph cache full", DARKNET_LOC);
+        slot = empty;
+        dn_graph_ent *g = &dn_graphs[slot];
+        g->key = net.layers; g->w = net.w; g->h = net.h; g->batch = net.batch; g->gen = dn_net_generation;
+    }
+    dn_graph_ent *g = &dn_graphs[slot];
+    cudaStream_t st = get_cuda_stream();
+    cuda_push_array(state.input, net.input_pinned_cpu, size);
+    if (!g->warm) {
+        forward_network_gpu(net, state);
+        g->warm = 1;
+    } else {
+        if (!g->exec) {
+            cudaGraph_t graph;
+            CHECK_CUDA(cudaStreamSynchronize(st));
+            CHECK_CUDA(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
+            forward_network_gpu(net, state);
+            CHECK_CUDA(cudaStreamEndCapture(st, &graph));
+            CHECK_CUDA(cudaGraphInstantiate(&g->exec, graph, 0));
+            CHECK_CUDA(cudaGraphDestroy(graph));
+        }
+        CHECK_CUDA(cudaGraphLaunch(g->exec, st));
+    }
+    CHECK_CUDA(cudaStreamSynchronize(st));
+    float *out = get_network_output_gpu(net);
+    reset_wait_stream_events();
+    return out;
 }
 
 float *network_predict_gpu(network net, float *input)
@@ -704,6 +953,25 @@ float *network_predict_gpu(network net, float *input)
     state.truth = 0;
     state.train = 0;
     state.delta = 0;
+    state.workspace = net.workspace;
+#ifdef XV_TRT
+    if (net.xv_trt) {   /* the TensorRT engine runs the network, darknet's detection layers decode */
+        cuda_push_array(state.input, net.input_pinned_cpu, size);
+        xv_trt_forward(&net, state.input);
+        for (int i = 0; i < net.n; ++i) {
+            layer &l = net.layers[i];
+            if (l.type == YOLO || l.type == YOLO_AF || (l.type == XV_OP && xv_op_is_detr(&l))) cuda_pull_array(l.output_gpu, l.output, (size_t)l.outputs * l.batch);
+        }
+        CHECK_CUDA(cudaStreamSynchronize(get_cuda_stream()));
+        reset_wait_stream_events();
+        return get_network_output_gpu(net);
+    }
+#endif
+    {   /* DARKNET_CUDA_GRAPH: 1 on, 0 off, unset = auto (batch <= 2 and only capturable layers) */
+        const int g = dn_cuda_graph_enabled();
+        if (!net.use_cuda_graph && (g > 0 || (g < 0 && net.batch <= 2 && dn_net_capturable(&net))))
+            return network_predict_gpu_graph(net, state, size);
+    }
 
     //cudaGraphExec_t instance = (cudaGraphExec_t)net.cuda_graph_exec;
     static cudaGraphExec_t instance;

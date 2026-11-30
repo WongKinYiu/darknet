@@ -60,7 +60,7 @@ void resize_crop_layer(layer *l, int w, int h)
     l->output = (float*)xrealloc(l->output, l->batch * l->outputs * sizeof(float));
     #ifdef GPU
     cuda_free(l->output_gpu);
-    l->output_gpu = cuda_make_array(l->output, l->outputs*l->batch);
+    l->output_gpu = cuda_make_array(NULL, l->outputs*l->batch);   /* contents are recomputed - no host push */
     #endif
 }
 

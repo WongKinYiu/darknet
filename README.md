@@ -1,337 +1,427 @@
-# Yolo v4, v3 and v2 for Windows and Linux
+# Darknet Object Detection Framework - YOLOv3 ... YOLO26, RT-DETR, D-FINE, DEIM, RF-DETR - with C++ TensorRT export
 
-* Read the FAQ:  https://www.ccoderun.ca/programming/darknet_faq/
-* Join the Darknet/YOLO Discord:  https://discord.gg/zSq8rtW
-* Recommended GitHub repo for Darknet/YOLO:  https://github.com/hank-ai/darknetcv/
-* Hank.ai and Darknet/YOLO:  https://hank.ai/darknet-welcomes-hank-ai-as-official-sponsor-and-commercial-entity/
+* Release **v1.0.0**: https://github.com/WongKinYiu/darknet/releases/tag/v1.0.0 (darknet weights and TensorRT engines of 222 models)
+* Change log: [`UPDATE_LOG.md`](UPDATE_LOG.md), all results: [`docs/XVER_RESULTS.md`](docs/XVER_RESULTS.md), [`docs/XVER_TRT_RESULTS.md`](docs/XVER_TRT_RESULTS.md), [`docs/XVER_SPEED.md`](docs/XVER_SPEED.md)
+* Based on [AlexeyAB/darknet](https://github.com/AlexeyAB/darknet)
 
 ## (neural networks for object detection)
 
-* Paper **YOLOv7**: https://arxiv.org/abs/2207.02696
+* Paper **YOLOv9**: https://arxiv.org/abs/2402.13616 - source code YOLOv9 - Pytorch: https://github.com/WongKinYiu/yolov9
 
-* source code YOLOv7 - Pytorch (use to reproduce results): https://github.com/WongKinYiu/yolov7
+* Paper **YOLOv7**: https://arxiv.org/abs/2207.02696 - source code YOLOv7 - Pytorch: https://github.com/WongKinYiu/yolov7
 
-----
+* Paper **Scaled-YOLOv4 (CVPR 2021)**: https://openaccess.thecvf.com/content/CVPR2021/html/Wang_Scaled-YOLOv4_Scaling_Cross_Stage_Partial_Network_CVPR_2021_paper.html - source code: https://github.com/WongKinYiu/ScaledYOLOv4
 
-* Paper **YOLOv4**: https://arxiv.org/abs/2004.10934
-
-* source code YOLOv4 - Darknet (use to reproduce results): https://github.com/AlexeyAB/darknet
+* Paper **YOLOv4**: https://arxiv.org/abs/2004.10934 - source code YOLOv4 - Darknet: https://github.com/AlexeyAB/darknet
 
 ----
 
-* Paper **Scaled-YOLOv4 (CVPR 2021)**: https://openaccess.thecvf.com/content/CVPR2021/html/Wang_Scaled-YOLOv4_Scaling_Cross_Stage_Partial_Network_CVPR_2021_paper.html
+* [What's new in v1.0.0](#whats-new-in-v100)
+* [Pre-trained models](#pre-trained-models)
+* [Requirements](#requirements)
+* [How to compile on Linux (using `make`)](#how-to-compile-on-linux-using-make)
+* [How to compile on Linux / Windows (using `CMake`)](#how-to-compile-on-linux--windows-using-cmake)
+* [How to use on the command line](#how-to-use-on-the-command-line)
+* [How to evaluate AP on MS COCO](#how-to-evaluate-ap-on-ms-coco)
+* [TensorRT](#tensorrt)
+* [Speed](#speed)
+* [Flash attention backends](#flash-attention-backends)
+* [How to convert official PyTorch / Paddle models](#how-to-convert-official-pytorch--paddle-models)
+* [YOLOv7 training](#yolov7-training)
+* [YOLOv9 training](#yolov9-training)
+* [How to train (to detect your custom objects)](#how-to-train-to-detect-your-custom-objects)
+* [Known limitations](#known-limitations)
+* [Citation](#citation)
 
-* source code Scaled-YOLOv4 - Pytorch (use to reproduce results): https://github.com/WongKinYiu/ScaledYOLOv4
+## What's new in v1.0.0
 
-----
-
-### YOLOv7: Trainable bag-of-freebies sets new state-of-the-art for real-time object detectors
-
-* **Paper**: https://arxiv.org/abs/2207.02696
-
-* **source code - Pytorch (use to reproduce results):** https://github.com/WongKinYiu/yolov7
-
-
-YOLOv7 is more accurate and faster than YOLOv5 by **120%** FPS, than YOLOX by **180%** FPS, than Dual-Swin-T by **1200%** FPS, than ConvNext by **550%** FPS, than SWIN-L by **500%** FPS, than PPYOLOE-X by **150%** FPS.
-
-YOLOv7 surpasses all known object detectors in both speed and accuracy in the range from 5 FPS to 160 FPS and has the highest accuracy 56.8% AP among all known real-time object detectors with 30 FPS or higher on GPU V100, batch=1. 
-
-* YOLOv7-e6 (55.9% AP, 56 FPS V100 b=1) by `+500%` FPS faster than SWIN-L C-M-RCNN (53.9% AP, 9.2 FPS A100 b=1)
-* YOLOv7-e6 (55.9% AP, 56 FPS V100 b=1) by `+550%` FPS faster than ConvNeXt-XL C-M-RCNN (55.2% AP, 8.6 FPS A100 b=1)
-* YOLOv7-w6 (54.6% AP, 84 FPS V100 b=1) by `+120%` FPS faster than YOLOv5-X6-r6.1 (55.0% AP, 38 FPS V100 b=1)
-* YOLOv7-w6 (54.6% AP, 84 FPS V100 b=1) by `+1200%` FPS faster than Dual-Swin-T C-M-RCNN (53.6% AP, 6.5 FPS V100 b=1)
-* YOLOv7x (52.9% AP, 114 FPS V100 b=1) by `+150%` FPS faster than PPYOLOE-X (51.9% AP, 45 FPS V100 b=1)
-* YOLOv7 (51.2% AP, 161 FPS V100 b=1) by `+180%` FPS faster than YOLOX-X (51.1% AP, 58 FPS V100 b=1)
-
-
-----
-
-![more5](https://user-images.githubusercontent.com/4096485/179425274-f55a36d4-8450-4471-816b-8c105841effd.jpg)
-
-----
-
-![image](https://user-images.githubusercontent.com/4096485/177675030-a929ee00-0eba-4d93-95c2-225231d0fd61.png)
-
-
-----
-
-More details in articles on medium:
-
-- [Scaled_YOLOv4](https://alexeyab84.medium.com/scaled-yolo-v4-is-the-best-neural-network-for-object-detection-on-ms-coco-dataset-39dfa22fa982?source=friends_link&sk=c8553bfed861b1a7932f739d26f487c8)
-- [YOLOv4](https://medium.com/@alexeyab84/yolov4-the-most-accurate-real-time-neural-network-on-ms-coco-dataset-73adfd3602fe?source=friends_link&sk=6039748846bbcf1d960c3061542591d7)
-
-Manual: https://github.com/AlexeyAB/darknet/wiki
-
-Discussion:
-
-- [Discord](https://discord.gg/zSq8rtW)
-
-About Darknet framework: http://pjreddie.com/darknet/
-
-[![Darknet Continuous Integration](https://github.com/AlexeyAB/darknet/workflows/Darknet%20Continuous%20Integration/badge.svg)](https://github.com/AlexeyAB/darknet/actions?query=workflow%3A%22Darknet+Continuous+Integration%22)
-[![CircleCI](https://circleci.com/gh/AlexeyAB/darknet.svg?style=svg)](https://circleci.com/gh/AlexeyAB/darknet)
-[![Contributors](https://img.shields.io/github/contributors/AlexeyAB/Darknet.svg)](https://github.com/AlexeyAB/darknet/graphs/contributors)
-[![License: Unlicense](https://img.shields.io/badge/license-Unlicense-blue.svg)](https://github.com/AlexeyAB/darknet/blob/master/LICENSE)
-[![DOI](https://zenodo.org/badge/75388965.svg)](https://zenodo.org/badge/latestdoi/75388965)
-[![arxiv.org](http://img.shields.io/badge/cs.CV-arXiv%3A2004.10934-B31B1B.svg)](https://arxiv.org/abs/2004.10934)
-[![arxiv.org](http://img.shields.io/badge/cs.CV-arXiv%3A2011.08036-B31B1B.svg)](https://arxiv.org/abs/2011.08036)
-[![colab](https://user-images.githubusercontent.com/4096485/86174089-b2709f80-bb29-11ea-9faf-3d8dc668a1a5.png)](https://colab.research.google.com/drive/12QusaaRj_lUwCGDvQNfICpa7kA7_a2dE)
-[![colab](https://user-images.githubusercontent.com/4096485/86174097-b56b9000-bb29-11ea-9240-c17f6bacfc34.png)](https://colab.research.google.com/drive/1_GdoqCJWXsChrOiY8sZMr_zbr_fH-0Fg)
-
-- [YOLOv4 model zoo](https://github.com/AlexeyAB/darknet/wiki/YOLOv4-model-zoo)
-- [Requirements (and how to install dependencies)](#requirements-for-windows-linux-and-macos)
-- [Pre-trained models](#pre-trained-models)
-- [FAQ - frequently asked questions](https://github.com/AlexeyAB/darknet/wiki/FAQ---frequently-asked-questions)
-- [Explanations in issues](https://github.com/AlexeyAB/darknet/issues?q=is%3Aopen+is%3Aissue+label%3AExplanations)
-- [Yolo v4 in other frameworks (TensorRT, TensorFlow, PyTorch, OpenVINO, OpenCV-dnn, TVM,...)](#yolo-v4-in-other-frameworks)
-- [Datasets](#datasets)
-
-- [Yolo v4, v3 and v2 for Windows and Linux](#yolo-v4-v3-and-v2-for-windows-and-linux)
-  - [(neural networks for object detection)](#neural-networks-for-object-detection)
-    - [GeForce RTX 2080 Ti](#geforce-rtx-2080-ti)
-      - [Youtube video of results](#youtube-video-of-results)
-      - [How to evaluate AP of YOLOv4 on the MS COCO evaluation server](#how-to-evaluate-ap-of-yolov4-on-the-ms-coco-evaluation-server)
-      - [How to evaluate FPS of YOLOv4 on GPU](#how-to-evaluate-fps-of-yolov4-on-gpu)
-      - [Pre-trained models](#pre-trained-models)
-    - [Requirements for Windows, Linux and macOS](#requirements-for-windows-linux-and-macos)
-    - [Yolo v4 in other frameworks](#yolo-v4-in-other-frameworks)
-      - [Datasets](#datasets)
-    - [Improvements in this repository](#improvements-in-this-repository)
-      - [How to use on the command line](#how-to-use-on-the-command-line)
-        - [For using network video-camera mjpeg-stream with any Android smartphone](#for-using-network-video-camera-mjpeg-stream-with-any-android-smartphone)
-    - [How to compile on Linux/macOS (using `CMake`)](#how-to-compile-on-linuxmacos-using-cmake)
-    - [Using also PowerShell](#using-also-powershell)
-    - [How to compile on Linux (using `make`)](#how-to-compile-on-linux-using-make)
-    - [How to compile on Windows (using `CMake`)](#how-to-compile-on-windows-using-cmake)
-    - [How to compile on Windows (using `vcpkg`)](#how-to-compile-on-windows-using-vcpkg)
-  - [How to train with multi-GPU](#how-to-train-with-multi-gpu)
-  - [How to train (to detect your custom objects)](#how-to-train-to-detect-your-custom-objects)
-    - [How to train tiny-yolo (to detect your custom objects)](#how-to-train-tiny-yolo-to-detect-your-custom-objects)
-  - [When should I stop training](#when-should-i-stop-training)
-    - [Custom object detection](#custom-object-detection)
-  - [How to improve object detection](#how-to-improve-object-detection)
-  - [How to mark bounded boxes of objects and create annotation files](#how-to-mark-bounded-boxes-of-objects-and-create-annotation-files)
-  - [How to use Yolo as DLL and SO libraries](#how-to-use-yolo-as-dll-and-so-libraries)
-  - [Citation](#citation)
-
-![Darknet Logo](http://pjreddie.com/media/files/darknet-black-small.png)
-
-![scaled_yolov4](https://user-images.githubusercontent.com/4096485/112776361-281d8380-9048-11eb-8083-8728b12dcd55.png) AP50:95 - FPS (Tesla V100) Paper: https://arxiv.org/abs/2011.08036
-
-----
-
-![modern_gpus](https://user-images.githubusercontent.com/4096485/82835867-f1c62380-9ecd-11ea-9134-1598ed2abc4b.png) AP50:95 / AP50 - FPS (Tesla V100) Paper: https://arxiv.org/abs/2004.10934
-
-tkDNN-TensorRT accelerates YOLOv4 **~2x** times for batch=1 and **3x-4x** times for batch=4.
-
-- tkDNN: https://github.com/ceccocats/tkDNN
-- OpenCV: https://gist.github.com/YashasSamaga/48bdb167303e10f4d07b754888ddbdcf
-
-### GeForce RTX 2080 Ti
-
-| Network Size               | Darknet, FPS (avg) | tkDNN TensorRT FP32, FPS | tkDNN TensorRT FP16, FPS | OpenCV FP16, FPS | tkDNN TensorRT FP16 batch=4, FPS | OpenCV FP16 batch=4, FPS | tkDNN Speedup |
-|:--------------------------:|:------------------:|-------------------------:|-------------------------:|-----------------:|---------------------------------:|-------------------------:|--------------:|
-|320                         | 100                | 116                      | **202**                  | 183              | 423                              | **430**                  | **4.3x**      |
-|416                         | 82                 | 103                      | **162**                  | 159              | 284                              | **294**                  | **3.6x**      |
-|512                         | 69                 | 91                       | 134                      | **138**          | 206                              | **216**                  | **3.1x**      |
-|608                         | 53                 | 62                       | 103                      | **115**          | 150                              | **150**                  | **2.8x**      |
-|Tiny 416                    | 443                | 609                      | **790**                  | 773              | **1774**                         | 1353                     | **3.5x**      |
-|Tiny 416 CPU Core i7 7700HQ | 3.4                | -                        | -                        | 42               | -                                | 39                       | **12x**       |
-
-- Yolo v4 Full comparison: [map_fps](https://user-images.githubusercontent.com/4096485/80283279-0e303e00-871f-11ea-814c-870967d77fd1.png)
-- Yolo v4 tiny comparison: [tiny_fps](https://user-images.githubusercontent.com/4096485/85734112-6e366700-b705-11ea-95d1-fcba0de76d72.png)
-- CSPNet: [paper](https://arxiv.org/abs/1911.11929) and [map_fps](https://user-images.githubusercontent.com/4096485/71702416-6645dc00-2de0-11ea-8d65-de7d4b604021.png) comparison: https://github.com/WongKinYiu/CrossStagePartialNetworks
-- Yolo v3 on MS COCO: [Speed / Accuracy (mAP@0.5) chart](https://user-images.githubusercontent.com/4096485/52151356-e5d4a380-2683-11e9-9d7d-ac7bc192c477.jpg)
-- Yolo v3 on MS COCO (Yolo v3 vs RetinaNet) - Figure 3: https://arxiv.org/pdf/1804.02767v1.pdf
-- Yolo v2 on Pascal VOC 2007: https://hsto.org/files/a24/21e/068/a2421e0689fb43f08584de9d44c2215f.jpg
-- Yolo v2 on Pascal VOC 2012 (comp4): https://hsto.org/files/3a6/fdf/b53/3a6fdfb533f34cee9b52bdd9bb0b19d9.jpg
-
-#### Youtube video of results
-
-| [![Yolo v4](https://user-images.githubusercontent.com/4096485/101360000-1a33cf00-38ae-11eb-9e5e-b29c5fb0afbe.png)](https://youtu.be/1_SiUOYUoOI "Yolo v4") |  [![Scaled Yolo v4](https://user-images.githubusercontent.com/4096485/101359389-43a02b00-38ad-11eb-866c-f813e96bf61a.png)](https://youtu.be/YDFf-TqJOFE "Scaled Yolo v4") |
-|---|---|
-
-Others: https://www.youtube.com/user/pjreddie/videos
-
-#### How to evaluate AP of YOLOv4 on the MS COCO evaluation server
-
-1. Download and unzip test-dev2017 dataset from MS COCO server: http://images.cocodataset.org/zips/test2017.zip
-2. Download list of images for Detection tasks and replace the paths with yours: https://raw.githubusercontent.com/AlexeyAB/darknet/master/scripts/testdev2017.txt
-3. Download `yolov4.weights` file 245 MB: [yolov4.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v3_optimal/yolov4.weights) (Google-drive mirror [yolov4.weights](https://drive.google.com/open?id=1cewMfusmPjYWbrnuJRuKhPMwRe_b9PaT) )
-4. Content of the file `cfg/coco.data` should be
-
-```ini
-classes= 80
-train  = <replace with your path>/trainvalno5k.txt
-valid = <replace with your path>/testdev2017.txt
-names = data/coco.names
-backup = backup
-eval=coco
-```
-
-5. Create `/results/` folder near with `./darknet` executable file
-6. Run validation: `./darknet detector valid cfg/coco.data cfg/yolov4.cfg yolov4.weights`
-7. Rename the file  `/results/coco_results.json` to `detections_test-dev2017_yolov4_results.json` and compress it to `detections_test-dev2017_yolov4_results.zip`
-8. Submit file `detections_test-dev2017_yolov4_results.zip` to the MS COCO evaluation server for the `test-dev2019 (bbox)`
-
-#### How to evaluate FPS of YOLOv4 on GPU
-
-1. Compile Darknet with `GPU=1 CUDNN=1 CUDNN_HALF=1 OPENCV=1` in the `Makefile`
-2. Download `yolov4.weights` file 245 MB: [yolov4.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v3_optimal/yolov4.weights) (Google-drive mirror [yolov4.weights](https://drive.google.com/open?id=1cewMfusmPjYWbrnuJRuKhPMwRe_b9PaT) )
-3. Get any .avi/.mp4 video file (preferably not more than 1920x1080 to avoid bottlenecks in CPU performance)
-4. Run one of two commands and look at the AVG FPS:
-
-- include video_capturing + NMS + drawing_bboxes:
-    `./darknet detector demo cfg/coco.data cfg/yolov4.cfg yolov4.weights test.mp4 -dont_show -ext_output`
-- exclude video_capturing + NMS + drawing_bboxes:
-    `./darknet detector demo cfg/coco.data cfg/yolov4.cfg yolov4.weights test.mp4 -benchmark`
+* **Cross-version inference: 216 official models of 22 detector families** run natively in darknet - YOLOv3 / v5 / v8 / v9 / v10 / 11 / 12 / 13 / 26 (ultralytics and forks), YOLOv6, YOLOv7, YOLOv9 / GELAN, Scaled-YOLOv4, YOLO-Master (MoE), RT-DETR v1 / v2 / v3 / v4, D-FINE, DEIM, DEIMv2 (DINOv3), RF-DETR, EdgeCrafter. Every model is compared layer by layer with the official PyTorch / Paddle code, and its COCO val2017 AP is within **±0.065** of the official evaluation (most families ±0.02).
+* **C++ TensorRT export** (`darknet trt build`, TensorRT **10.x and 11.x**, **FP32 / TF32 / FP16 / INT8**): every model except P7 (215) builds; at inference batch 1 and 8 the FP32 / TF32 / FP16 AP is within 0.062 of darknet, INT8 is 0.3 - 0.5 AP lower on average. Median network time at batch 1: TensorRT FP16 is **2.4 - 2.5x** faster than darknet FP16 (1.7x at batch 8).
+* **Official YOLOv7 and YOLOv9 training** in darknet (OTA / AuxOTA and TAL losses, official augmentation, optimizer and LR schedules, EMA, mixed precision, multi-GPU DDP + SyncBN). Models trained from scratch with this repository reach the official AP (yolov7-tiny 37.80, yolov7 50.95, yolov7x 52.88, yolov7-w6 54.72, gelan-c 52.55, yolov9-c 52.63 AP for the released deploy-form weights).
+* **New layers**: `[attention]` (flash attention, per-GPU backend: own FA2 mma.sync kernel / cuDNN fused SDPA / generic), `[xv_matmul]` `[xv_softmax]` `[xv_reduce]` `[xv_norm]` `[xv_moe]` `[xv_const]` `[xv_pad]` `[xv_eltwise]` `[xv_flatcat]` `[xv_topk]` `[xv_gather]` `[xv_ctopk]` `[xv_msda]` `[xv_resize]` `[xv_slice]` `[xv_detr]`, anchor-free `[yolo_af]`, activations gelu_erf / hard_swish / hard_sigmoid, `[net] xv_*` preprocessing (letterbox / stretch, interpolation, mean / std, class map).
+* **Toolchain upgrade**: CUDA 12.8+ (CUDA 13 ready), cuDNN 9, C23 / C++20, GCC 13+, OpenCV 4 / 5, CMake 3.19 - 4.x, Blackwell (SM100 / SM120); CPU and GPU give the same results; 46 bugs fixed (see [`UPDATE_LOG.md`](UPDATE_LOG.md)).
 
 #### Pre-trained models
 
-There are weights-file for different cfg-files (trained for MS COCO dataset):
+All weights, TensorRT engines and checksums: **[release v1.0.0](https://github.com/WongKinYiu/darknet/releases/tag/v1.0.0)**. AP = COCO val2017 AP@0.5:0.95 with the official evaluation protocol of each model (pycocotools); **official** = the official weights evaluated by the official repo. Times = network time per image (upload + forward + download) at batch 1 on an RTX PRO 6000 Blackwell (SM120), darknet FP16 build vs. TensorRT 10 FP16, pre- and post-processing excluded (all stages, batch 1 / 8 and every precision: [`docs/XVER_SPEED.md`](docs/XVER_SPEED.md)). TensorRT engines: one zip per model and TensorRT version with FP32 / TF32 / FP16 / INT8 engines, built for **SM120 + TensorRT 10.16 / 11.4** (other GPUs or versions: rebuild with `darknet trt build`, see [TensorRT](#tensorrt)).
 
-FPS on RTX 2070 (R) and Tesla V100 (V):
+##### Trained with this repository (COCO train2017, official training recipes)
 
-- [yolov4-p6.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4-p6.cfg) - 1280x1280 - **72.1% mAP@0.5 (54.0% AP@0.5:0.95) - 32(V) FPS** - xxx BFlops (xxx FMA) - 487 MB: [yolov4-p6.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-p6.weights)
-  - pre-trained weights for training: https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-p6.conv.289
+- [yolov7-tiny_trained.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/darknet_trained/yolov7-tiny_trained.cfg) - 640x640 - **37.80% AP** (official weights 37.48%) - TensorRT FP16 37.78% / INT8 37.14% - 25.0 MB: [yolov7-tiny_trained.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-tiny_trained.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-tiny_trained.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-tiny_trained.trt11.sm120.zip)
+- [yolov7_trained.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/darknet_trained/yolov7_trained.cfg) - 640x640 - **50.95% AP** (official weights 51.23%) - TensorRT FP16 50.94% / INT8 50.52% - 147.9 MB: [yolov7_trained.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7_trained.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7_trained.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7_trained.trt11.sm120.zip)
+- [yolov7x_trained.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/darknet_trained/yolov7x_trained.cfg) - 640x640 - **52.88% AP** (official weights 52.96%) - TensorRT FP16 52.84% / INT8 52.33% - 285.6 MB: [yolov7x_trained.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7x_trained.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7x_trained.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7x_trained.trt11.sm120.zip)
+- [yolov7-w6_trained.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/darknet_trained/yolov7-w6_trained.cfg) - 1280x1280 - **54.72% AP** (official weights 54.59%) - TensorRT FP16 54.71% / INT8 54.13% - 282.0 MB: [yolov7-w6_trained.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-w6_trained.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-w6_trained.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-w6_trained.trt11.sm120.zip)
+- [gelan-c_trained.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/darknet_trained/gelan-c_trained.cfg) - 640x640 - **52.55% AP** (official weights 52.54%) - TensorRT FP16 52.54% / INT8 52.39% - 101.4 MB: [gelan-c_trained.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-c_trained.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-c_trained.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-c_trained.trt11.sm120.zip)
+- [yolov9-c_trained.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/darknet_trained/yolov9-c_trained.cfg) - 640x640 - **52.63% AP** (official weights 52.99%) - TensorRT FP16 52.63% / INT8 52.39% - 101.4 MB: [yolov9-c_trained.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-c_trained.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-c_trained.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-c_trained.trt11.sm120.zip)
 
-- [yolov4-p5.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4-p5.cfg) - 896x896 - **70.0% mAP@0.5 (51.6% AP@0.5:0.95) - 43(V) FPS** - xxx BFlops (xxx FMA) - 271 MB: [yolov4-p5.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-p5.weights)
-  - pre-trained weights for training: https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-p5.conv.232
+Deploy form (reparameterized, for inference). Training recipes: [YOLOv7 training](#yolov7-training), [YOLOv9 training](#yolov9-training).
 
-- [yolov4-csp-x-swish.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4-csp-x-swish.cfg) - 640x640 - **69.9% mAP@0.5 (51.5% AP@0.5:0.95) - 23(R) FPS / 50(V) FPS** - 221 BFlops (110 FMA) - 381 MB: [yolov4-csp-x-swish.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-csp-x-swish.weights)
-  - pre-trained weights for training: https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-csp-x-swish.conv.192
+##### Converted from the official weights (cross-version inference)
 
-- [yolov4-csp-swish.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4-csp-swish.cfg) - 640x640 - **68.7% mAP@0.5 (50.0% AP@0.5:0.95) - 70(V) FPS** - 120 (60 FMA) - 202 MB: [yolov4-csp-swish.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-csp-swish.weights)
-  - pre-trained weights for training: https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-csp-swish.conv.164
+**YOLOv8**
 
-- [yolov4x-mish.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4x-mish.cfg) - 640x640 - **68.5% mAP@0.5 (50.1% AP@0.5:0.95) - 23(R) FPS / 50(V) FPS** - 221 BFlops (110 FMA) - 381 MB: [yolov4x-mish.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4x-mish.weights)
-  - pre-trained weights for training: https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4x-mish.conv.166
+- [yolov8n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv8/yolov8n.cfg) - 640x640 - **37.39% AP** (official 37.39%) - TensorRT FP16 37.38% / INT8 36.79% - 4.45 ms darknet / 1.56 ms TensorRT - 12.6 MB: [yolov8n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8n.trt11.sm120.zip)
+- [yolov8s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv8/yolov8s.cfg) - 640x640 - **45.00% AP** (official 45.01%) - TensorRT FP16 45.00% / INT8 44.81% - 5.18 ms darknet / 2.44 ms TensorRT - 44.6 MB: [yolov8s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8s.trt11.sm120.zip)
+- [yolov8m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv8/yolov8m.cfg) - 640x640 - **50.37% AP** (official 50.36%) - TensorRT FP16 50.34% / INT8 50.26% - 6.63 ms darknet / 2.64 ms TensorRT - 103.5 MB: [yolov8m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8m.trt11.sm120.zip)
+- [yolov8l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv8/yolov8l.cfg) - 640x640 - **52.99% AP** (official 52.99%) - TensorRT FP16 52.99% / INT8 52.96% - 10.38 ms darknet / 3.34 ms TensorRT - 174.7 MB: [yolov8l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8l.trt11.sm120.zip)
+- [yolov8x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv8/yolov8x.cfg) - 640x640 - **54.04% AP** (official 54.04%) - TensorRT FP16 54.05% / INT8 53.75% - 8.31 ms darknet / 3.72 ms TensorRT - 272.8 MB: [yolov8x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov8x.trt11.sm120.zip)
 
-- [yolov4-csp.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4-csp.cfg) - 202 MB: [yolov4-csp.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-csp.weights) paper [Scaled Yolo v4](https://arxiv.org/abs/2011.08036)
+**YOLOv3 (ultralytics u)**
 
-    just change `width=` and `height=` parameters in `yolov4-csp.cfg` file and use the same `yolov4-csp.weights` file for all cases:
-  - `width=640 height=640` in cfg: **67.4% mAP@0.5 (48.7% AP@0.5:0.95) - 70(V) FPS** - 120 (60 FMA) BFlops
-  - `width=512 height=512` in cfg: **64.8% mAP@0.5 (46.2% AP@0.5:0.95) - 93(V) FPS** - 77 (39 FMA) BFlops
-  - pre-trained weights for training: https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-csp.conv.142
+- [yolov3u.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_ultralytics_u/yolov3u.cfg) - 640x640 - **51.74% AP** (official 51.74%) - TensorRT FP16 51.75% / INT8 51.64% - 8.31 ms darknet / 3.95 ms TensorRT - 414.9 MB: [yolov3u.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3u.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3u.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3u.trt11.sm120.zip)
+- [yolov3-sppu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_ultralytics_u/yolov3-sppu.cfg) - 640x640 - **51.97% AP** (official 51.98%) - TensorRT FP16 51.98% / INT8 51.82% - 9.04 ms darknet / 4.33 ms TensorRT - 419.1 MB: [yolov3-sppu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-sppu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-sppu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-sppu.trt11.sm120.zip)
+- [yolov3-tinyu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_ultralytics_u/yolov3-tinyu.cfg) - 640x640 - **28.95% AP** (official 28.95%) - TensorRT FP16 28.95% / INT8 28.80% - 3.35 ms darknet / 1.53 ms TensorRT - 48.7 MB: [yolov3-tinyu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tinyu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tinyu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tinyu.trt11.sm120.zip)
 
-- [yolov4.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4.cfg) - 245 MB: [yolov4.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v3_optimal/yolov4.weights) (Google-drive mirror [yolov4.weights](https://drive.google.com/open?id=1cewMfusmPjYWbrnuJRuKhPMwRe_b9PaT) ) paper [Yolo v4](https://arxiv.org/abs/2004.10934)
-    just change `width=` and `height=` parameters in `yolov4.cfg` file and use the same `yolov4.weights` file for all cases:
-  - `width=608 height=608` in cfg: **65.7% mAP@0.5 (43.5% AP@0.5:0.95) - 34(R) FPS / 62(V) FPS** - 128.5 BFlops
-  - `width=512 height=512` in cfg: **64.9% mAP@0.5 (43.0% AP@0.5:0.95) - 45(R) FPS / 83(V) FPS** - 91.1 BFlops
-  - `width=416 height=416` in cfg: **62.8% mAP@0.5 (41.2% AP@0.5:0.95) - 55(R) FPS / 96(V) FPS** - 60.1 BFlops
-  - `width=320 height=320` in cfg:   **60% mAP@0.5 (  38% AP@0.5:0.95) - 63(R) FPS / 123(V) FPS** - 35.5 BFlops
+**YOLOv5 (ultralytics u)**
 
-- [yolov4-tiny.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov4-tiny.cfg) - **40.2% mAP@0.5 - 371(1080Ti) FPS / 330(RTX2070) FPS** - 6.9 BFlops - 23.1 MB: [yolov4-tiny.weights](https://github.com/AlexeyAB/darknet/releases/download/darknet_yolo_v4_pre/yolov4-tiny.weights)
+- [yolov5nu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_ultralytics_u/yolov5nu.cfg) - 640x640 - **34.34% AP** (official 34.34%) - TensorRT FP16 34.34% / INT8 33.87% - 5.24 ms darknet / 2.88 ms TensorRT - 10.6 MB: [yolov5nu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5nu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5nu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5nu.trt11.sm120.zip)
+- [yolov5su.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_ultralytics_u/yolov5su.cfg) - 640x640 - **43.09% AP** (official 43.09%) - TensorRT FP16 43.09% / INT8 42.89% - 7.24 ms darknet / 2.69 ms TensorRT - 36.6 MB: [yolov5su.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5su.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5su.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5su.trt11.sm120.zip)
+- [yolov5mu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_ultralytics_u/yolov5mu.cfg) - 640x640 - **49.13% AP** (official 49.13%) - TensorRT FP16 49.12% / INT8 49.01% - 6.83 ms darknet / 2.88 ms TensorRT - 100.4 MB: [yolov5mu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5mu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5mu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5mu.trt11.sm120.zip)
+- [yolov5lu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_ultralytics_u/yolov5lu.cfg) - 640x640 - **52.39% AP** (official 52.39%) - TensorRT FP16 52.39% / INT8 52.32% - 8.09 ms darknet / 3.30 ms TensorRT - 212.8 MB: [yolov5lu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5lu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5lu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5lu.trt11.sm120.zip)
+- [yolov5xu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_ultralytics_u/yolov5xu.cfg) - 640x640 - **53.37% AP** (official 53.36%) - TensorRT FP16 53.36% / INT8 53.18% - 8.52 ms darknet / 3.89 ms TensorRT - 388.9 MB: [yolov5xu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5xu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5xu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5xu.trt11.sm120.zip)
 
-- [enet-coco.cfg (EfficientNetB0-Yolov3)](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/enet-coco.cfg) - **45.5% mAP@0.5 - 55(R) FPS** - 3.7 BFlops - 18.3 MB: [enetb0-coco_final.weights](https://drive.google.com/file/d/1FlHeQjWEQVJt0ay1PVsiuuMzmtNyv36m/view)
+**YOLOv5 P6 (ultralytics u)**
 
-- [yolov3-openimages.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov3-openimages.cfg) - 247 MB - 18(R) FPS - OpenImages dataset: [yolov3-openimages.weights](https://pjreddie.com/media/files/yolov3-openimages.weights)
+- [yolov5n6u.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_P6_ultralytics_u/yolov5n6u.cfg) - 1280x1280 - **42.12% AP** (official 42.12%) - TensorRT FP16 42.12% / INT8 41.71% - 8.63 ms darknet / 5.54 ms TensorRT - 17.3 MB: [yolov5n6u.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n6u.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n6u.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n6u.trt11.sm120.zip)
+- [yolov5s6u.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_P6_ultralytics_u/yolov5s6u.cfg) - 1280x1280 - **48.69% AP** (official 48.69%) - TensorRT FP16 48.68% / INT8 48.46% - 10.69 ms darknet / 5.66 ms TensorRT - 61.2 MB: [yolov5s6u.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s6u.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s6u.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s6u.trt11.sm120.zip)
+- [yolov5m6u.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_P6_ultralytics_u/yolov5m6u.cfg) - 1280x1280 - **53.68% AP** (official 53.67%) - TensorRT FP16 53.68% / INT8 53.61% - 11.67 ms darknet / 9.35 ms TensorRT - 164.8 MB: [yolov5m6u.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m6u.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m6u.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m6u.trt11.sm120.zip)
+- [yolov5l6u.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_P6_ultralytics_u/yolov5l6u.cfg) - 1280x1280 - **55.78% AP** (official 55.79%) - TensorRT FP16 55.78% / INT8 55.67% - 16.03 ms darknet / 11.50 ms TensorRT - 344.2 MB: [yolov5l6u.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l6u.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l6u.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l6u.trt11.sm120.zip)
+- [yolov5x6u.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_P6_ultralytics_u/yolov5x6u.cfg) - 1280x1280 - **56.90% AP** (official 56.90%) - TensorRT FP16 56.89% / INT8 56.73% - 14.63 ms darknet / 9.80 ms TensorRT - 621.9 MB: [yolov5x6u.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x6u.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x6u.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x6u.trt11.sm120.zip)
 
-<details><summary><b>CLICK ME</b> - Yolo v3 models</summary>
+**YOLOv9 (ultralytics)**
 
-- [csresnext50-panet-spp-original-optimal.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/csresnext50-panet-spp-original-optimal.cfg) - **65.4% mAP@0.5 (43.2% AP@0.5:0.95) - 32(R) FPS** - 100.5 BFlops - 217 MB: [csresnext50-panet-spp-original-optimal_final.weights](https://drive.google.com/open?id=1_NnfVgj0EDtb_WLNoXV8Mo7WKgwdYZCc)
+- [yolov9t.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_ultralytics/yolov9t.cfg) - 640x640 - **38.06% AP** (official 38.05%) - TensorRT FP16 38.07% / INT8 37.72% - 13.44 ms darknet / 3.00 ms TensorRT - 8.4 MB: [yolov9t.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9t.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9t.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9t.trt11.sm120.zip)
+- [yolov9s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_ultralytics/yolov9s.cfg) - 640x640 - **46.56% AP** (official 46.56%) - TensorRT FP16 46.56% / INT8 46.53% - 14.03 ms darknet / 4.07 ms TensorRT - 28.8 MB: [yolov9s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9s.trt11.sm120.zip)
+- [yolov9m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_ultralytics/yolov9m.cfg) - 640x640 - **51.55% AP** (official 51.56%) - TensorRT FP16 51.55% / INT8 51.28% - 11.85 ms darknet / 4.12 ms TensorRT - 80.3 MB: [yolov9m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9m.trt11.sm120.zip)
+- [yolov9c.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_ultralytics/yolov9c.cfg) - 640x640 - **52.91% AP** (official 52.91%) - TensorRT FP16 52.91% / INT8 52.82% - 13.67 ms darknet / 3.69 ms TensorRT - 101.5 MB: [yolov9c.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9c.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9c.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9c.trt11.sm120.zip)
+- [yolov9e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_ultralytics/yolov9e.cfg) - 640x640 - **55.17% AP** (official 55.18%) - TensorRT FP16 55.17% / INT8 55.09% - 13.15 ms darknet / 5.31 ms TensorRT - 229.8 MB: [yolov9e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9e.trt11.sm120.zip)
 
-- [yolov3-spp.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov3-spp.cfg) - **60.6% mAP@0.5 - 38(R) FPS** - 141.5 BFlops - 240 MB: [yolov3-spp.weights](https://pjreddie.com/media/files/yolov3-spp.weights)
+**YOLO11**
 
-- [csresnext50-panet-spp.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/csresnext50-panet-spp.cfg) - **60.0% mAP@0.5 - 44 FPS** - 71.3 BFlops - 217 MB: [csresnext50-panet-spp_final.weights](https://drive.google.com/file/d/1aNXdM8qVy11nqTcd2oaVB3mf7ckr258-/view?usp=sharing)
+- [yolo11n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO11/yolo11n.cfg) - 640x640 - **39.44% AP** (official 39.43%) - TensorRT FP16 39.44% / INT8 39.20% - 9.23 ms darknet / 2.70 ms TensorRT - 10.5 MB: [yolo11n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11n.trt11.sm120.zip)
+- [yolo11s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO11/yolo11s.cfg) - 640x640 - **46.94% AP** (official 46.94%) - TensorRT FP16 46.94% / INT8 46.81% - 8.11 ms darknet / 2.58 ms TensorRT - 37.8 MB: [yolo11s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11s.trt11.sm120.zip)
+- [yolo11m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO11/yolo11m.cfg) - 640x640 - **51.54% AP** (official 51.55%) - TensorRT FP16 51.55% / INT8 50.85% - 7.95 ms darknet / 3.12 ms TensorRT - 80.4 MB: [yolo11m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11m.trt11.sm120.zip)
+- [yolo11l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO11/yolo11l.cfg) - 640x640 - **53.34% AP** (official 53.34%) - TensorRT FP16 53.33% / INT8 52.58% - 12.04 ms darknet / 6.13 ms TensorRT - 101.4 MB: [yolo11l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11l.trt11.sm120.zip)
+- [yolo11x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO11/yolo11x.cfg) - 640x640 - **54.67% AP** (official 54.66%) - TensorRT FP16 54.67% / INT8 54.29% - 11.03 ms darknet / 3.97 ms TensorRT - 227.7 MB: [yolo11x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo11x.trt11.sm120.zip)
 
-- [yolov3.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov3.cfg) - **55.3% mAP@0.5 - 66(R) FPS** - 65.9 BFlops - 236 MB: [yolov3.weights](https://pjreddie.com/media/files/yolov3.weights)
+**YOLO12 (ultralytics)**
 
-- [yolov3-tiny.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov3-tiny.cfg) - **33.1% mAP@0.5 - 345(R) FPS** - 5.6 BFlops - 33.7 MB: [yolov3-tiny.weights](https://pjreddie.com/media/files/yolov3-tiny.weights)
+- [yolo12n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO12_ultralytics/yolo12n.cfg) - 640x640 - **40.59% AP** (official 40.59%) - TensorRT FP16 40.60% / INT8 40.04% - 11.28 ms darknet / 3.40 ms TensorRT - 10.4 MB: [yolo12n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12n.trt11.sm120.zip)
+- [yolo12s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO12_ultralytics/yolo12s.cfg) - 640x640 - **48.00% AP** (official 47.99%) - TensorRT FP16 48.01% / INT8 47.97% - 10.01 ms darknet / 4.27 ms TensorRT - 37.0 MB: [yolo12s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12s.trt11.sm120.zip)
+- [yolo12m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO12_ultralytics/yolo12m.cfg) - 640x640 - **52.53% AP** (official 52.54%) - TensorRT FP16 52.53% / INT8 52.19% - 8.94 ms darknet / 3.87 ms TensorRT - 80.7 MB: [yolo12m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12m.trt11.sm120.zip)
+- [yolo12l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO12_ultralytics/yolo12l.cfg) - 640x640 - **53.75% AP** (official 53.75%) - TensorRT FP16 53.76% / INT8 53.31% - 14.83 ms darknet / 5.60 ms TensorRT - 105.6 MB: [yolo12l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12l.trt11.sm120.zip)
+- [yolo12x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO12_ultralytics/yolo12x.cfg) - 640x640 - **55.21% AP** (official 55.21%) - TensorRT FP16 55.20% / INT8 55.16% - 12.10 ms darknet / 6.49 ms TensorRT - 236.5 MB: [yolo12x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo12x.trt11.sm120.zip)
 
-- [yolov3-tiny-prn.cfg](https://raw.githubusercontent.com/AlexeyAB/darknet/master/cfg/yolov3-tiny-prn.cfg) - **33.1% mAP@0.5 - 370(R) FPS** - 3.5 BFlops - 18.8 MB: [yolov3-tiny-prn.weights](https://drive.google.com/file/d/18yYZWyKbo4XSDVyztmsEcF9B_6bxrhUY/view?usp=sharing)
+**YOLO26**
 
-</details>
+- [yolo26n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26/yolo26n.cfg) - 640x640 - **40.81% AP** (official 40.80%) - TensorRT FP16 40.83% / INT8 40.63% - 7.09 ms darknet / 2.52 ms TensorRT - 9.6 MB: [yolo26n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26n.trt11.sm120.zip)
+- [yolo26s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26/yolo26s.cfg) - 640x640 - **48.62% AP** (official 48.63%) - TensorRT FP16 48.61% / INT8 48.38% - 7.73 ms darknet / 2.74 ms TensorRT - 38.0 MB: [yolo26s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26s.trt11.sm120.zip)
+- [yolo26m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26/yolo26m.cfg) - 640x640 - **53.09% AP** (official 53.10%) - TensorRT FP16 53.10% / INT8 52.95% - 9.72 ms darknet / 3.66 ms TensorRT - 81.6 MB: [yolo26m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26m.trt11.sm120.zip)
+- [yolo26l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26/yolo26l.cfg) - 640x640 - **55.07% AP** (official 55.07%) - TensorRT FP16 55.08% / INT8 54.62% - 10.43 ms darknet / 3.49 ms TensorRT - 99.2 MB: [yolo26l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26l.trt11.sm120.zip)
+- [yolo26x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26/yolo26x.cfg) - 640x640 - **57.46% AP** (official 57.45%) - TensorRT FP16 57.45% / INT8 56.94% - 10.11 ms darknet / 4.27 ms TensorRT - 222.9 MB: [yolo26x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26x.trt11.sm120.zip)
 
-<details><summary><b>CLICK ME</b> - Yolo v2 models</summary>
+**YOLO26 e2e**
 
-- `yolov2.cfg` (194 MB COCO Yolo v2) - requires 4 GB GPU-RAM: https://pjreddie.com/media/files/yolov2.weights
-- `yolo-voc.cfg` (194 MB VOC Yolo v2) - requires 4 GB GPU-RAM: http://pjreddie.com/media/files/yolo-voc.weights
-- `yolov2-tiny.cfg` (43 MB COCO Yolo v2) - requires 1 GB GPU-RAM: https://pjreddie.com/media/files/yolov2-tiny.weights
-- `yolov2-tiny-voc.cfg` (60 MB VOC Yolo v2) - requires 1 GB GPU-RAM: http://pjreddie.com/media/files/yolov2-tiny-voc.weights
-- `yolo9000.cfg` (186 MB Yolo9000-model) - requires 4 GB GPU-RAM: http://pjreddie.com/media/files/yolo9000.weights
+- [yolo26n-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26_e2e/yolo26n-e2e.cfg) - 640x640 - **40.08% AP** (official 40.06%) - TensorRT FP16 40.06% / INT8 38.87% - 7.66 ms darknet / 2.89 ms TensorRT - 9.6 MB: [yolo26n-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26n-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26n-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26n-e2e.trt11.sm120.zip)
+- [yolo26s-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26_e2e/yolo26s-e2e.cfg) - 640x640 - **47.78% AP** (official 47.79%) - TensorRT FP16 47.78% / INT8 47.62% - 7.62 ms darknet / 3.08 ms TensorRT - 38.0 MB: [yolo26s-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26s-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26s-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26s-e2e.trt11.sm120.zip)
+- [yolo26m-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26_e2e/yolo26m-e2e.cfg) - 640x640 - **52.51% AP** (official 52.50%) - TensorRT FP16 52.52% / INT8 52.28% - 10.82 ms darknet / 3.12 ms TensorRT - 81.6 MB: [yolo26m-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26m-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26m-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26m-e2e.trt11.sm120.zip)
+- [yolo26l-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26_e2e/yolo26l-e2e.cfg) - 640x640 - **54.34% AP** (official 54.35%) - TensorRT FP16 54.34% / INT8 54.13% - 13.06 ms darknet / 4.37 ms TensorRT - 99.2 MB: [yolo26l-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26l-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26l-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26l-e2e.trt11.sm120.zip)
+- [yolo26x-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO26_e2e/yolo26x-e2e.cfg) - 640x640 - **56.89% AP** (official 56.89%) - TensorRT FP16 56.87% / INT8 56.72% - 10.14 ms darknet / 4.02 ms TensorRT - 222.9 MB: [yolo26x-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26x-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26x-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolo26x-e2e.trt11.sm120.zip)
 
-</details>
+**YOLOv10 (ultralytics)**
 
-Put it near compiled: darknet.exe
+- [yolov10nu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_ultralytics/yolov10nu.cfg) - 640x640 - **39.47% AP** (official 39.47%) - TensorRT FP16 39.47% / INT8 38.87% - 5.71 ms darknet / 2.26 ms TensorRT - 9.2 MB: [yolov10nu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10nu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10nu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10nu.trt11.sm120.zip)
+- [yolov10su.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_ultralytics/yolov10su.cfg) - 640x640 - **46.77% AP** (official 46.78%) - TensorRT FP16 46.77% / INT8 46.31% - 8.26 ms darknet / 3.53 ms TensorRT - 29.0 MB: [yolov10su.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10su.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10su.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10su.trt11.sm120.zip)
+- [yolov10mu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_ultralytics/yolov10mu.cfg) - 640x640 - **51.43% AP** (official 51.42%) - TensorRT FP16 51.44% / INT8 50.82% - 8.92 ms darknet / 2.64 ms TensorRT - 61.4 MB: [yolov10mu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10mu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10mu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10mu.trt11.sm120.zip)
+- [yolov10bu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_ultralytics/yolov10bu.cfg) - 640x640 - **52.74% AP** (official 52.74%) - TensorRT FP16 52.75% / INT8 52.34% - 8.35 ms darknet / 3.86 ms TensorRT - 76.3 MB: [yolov10bu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10bu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10bu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10bu.trt11.sm120.zip)
+- [yolov10lu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_ultralytics/yolov10lu.cfg) - 640x640 - **53.42% AP** (official 53.41%) - TensorRT FP16 53.42% / INT8 52.98% - 8.86 ms darknet / 3.54 ms TensorRT - 97.5 MB: [yolov10lu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10lu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10lu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10lu.trt11.sm120.zip)
+- [yolov10xu.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_ultralytics/yolov10xu.cfg) - 640x640 - **54.49% AP** (official 54.49%) - TensorRT FP16 54.49% / INT8 54.24% - 10.79 ms darknet / 3.54 ms TensorRT - 117.9 MB: [yolov10xu.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10xu.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10xu.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10xu.trt11.sm120.zip)
 
-You can get cfg-files by path: `darknet/cfg/`
+**YOLOv10 e2e (ultralytics)**
 
-### Requirements for Windows, Linux and macOS
+- [yolov10nu-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_e2e_ultralytics/yolov10nu-e2e.cfg) - 640x640 - **38.49% AP** (official 38.50%) - TensorRT FP16 38.50% / INT8 36.39% - 7.91 ms darknet / 3.74 ms TensorRT - 9.2 MB: [yolov10nu-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10nu-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10nu-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10nu-e2e.trt11.sm120.zip)
+- [yolov10su-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_e2e_ultralytics/yolov10su-e2e.cfg) - 640x640 - **46.18% AP** (official 46.19%) - TensorRT FP16 46.19% / INT8 44.21% - 8.35 ms darknet / 2.41 ms TensorRT - 29.0 MB: [yolov10su-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10su-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10su-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10su-e2e.trt11.sm120.zip)
+- [yolov10mu-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_e2e_ultralytics/yolov10mu-e2e.cfg) - 640x640 - **51.05% AP** (official 51.03%) - TensorRT FP16 51.03% / INT8 50.86% - 7.78 ms darknet / 3.48 ms TensorRT - 61.4 MB: [yolov10mu-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10mu-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10mu-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10mu-e2e.trt11.sm120.zip)
+- [yolov10bu-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_e2e_ultralytics/yolov10bu-e2e.cfg) - 640x640 - **52.40% AP** (official 52.39%) - TensorRT FP16 52.41% / INT8 52.26% - 9.98 ms darknet / 3.07 ms TensorRT - 76.3 MB: [yolov10bu-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10bu-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10bu-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10bu-e2e.trt11.sm120.zip)
+- [yolov10lu-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_e2e_ultralytics/yolov10lu-e2e.cfg) - 640x640 - **53.03% AP** (official 53.03%) - TensorRT FP16 53.03% / INT8 52.88% - 9.15 ms darknet / 3.46 ms TensorRT - 97.5 MB: [yolov10lu-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10lu-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10lu-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10lu-e2e.trt11.sm120.zip)
+- [yolov10xu-e2e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_e2e_ultralytics/yolov10xu-e2e.cfg) - 640x640 - **54.35% AP** (official 54.35%) - TensorRT FP16 54.34% / INT8 54.27% - 9.70 ms darknet / 5.03 ms TensorRT - 117.9 MB: [yolov10xu-e2e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10xu-e2e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10xu-e2e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10xu-e2e.trt11.sm120.zip)
 
-- **CMake >= 3.18**: https://cmake.org/download/
-- **Powershell** (already installed on windows): https://docs.microsoft.com/en-us/powershell/scripting/install/installing-powershell
-- **CUDA >= 10.2**: https://developer.nvidia.com/cuda-toolkit-archive (on Linux do [Post-installation Actions](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html#post-installation-actions))
-- **OpenCV >= 2.4**: use your preferred package manager (brew, apt), build from source using [vcpkg](https://github.com/Microsoft/vcpkg) or download from [OpenCV official site](https://opencv.org/releases.html) (on Windows set system variable `OpenCV_DIR` = `C:\opencv\build` - where are the `include` and `x64` folders [image](https://user-images.githubusercontent.com/4096485/53249516-5130f480-36c9-11e9-8238-a6e82e48c6f2.png))
-- **cuDNN >= 8.0.2** https://developer.nvidia.com/rdp/cudnn-archive (on **Linux** follow steps described here https://docs.nvidia.com/deeplearning/sdk/cudnn-install/index.html#installlinux-tar , on **Windows** follow steps described here https://docs.nvidia.com/deeplearning/sdk/cudnn-install/index.html#installwindows)
-- **GPU with CC >= 3.0**: https://en.wikipedia.org/wiki/CUDA#GPUs_supported
+**YOLOv5 v7.0**
 
-### Yolo v4 in other frameworks
+- [yolov5n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0/yolov5n.cfg) - 640x640 - **28.02% AP** (official 28.04%) - TensorRT FP16 28.00% / INT8 27.55% - 2.18 ms darknet / 2.28 ms TensorRT - 7.5 MB: [yolov5n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n.trt11.sm120.zip)
+- [yolov5s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0/yolov5s.cfg) - 640x640 - **37.44% AP** (official 37.44%) - TensorRT FP16 37.44% / INT8 36.87% - 2.22 ms darknet / 2.58 ms TensorRT - 28.9 MB: [yolov5s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s.trt11.sm120.zip)
+- [yolov5m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0/yolov5m.cfg) - 640x640 - **45.36% AP** (official 45.32%) - TensorRT FP16 45.36% / INT8 44.91% - 3.23 ms darknet / 2.48 ms TensorRT - 84.7 MB: [yolov5m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m.trt11.sm120.zip)
+- [yolov5l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0/yolov5l.cfg) - 640x640 - **49.00% AP** (official 48.99%) - TensorRT FP16 48.99% / INT8 48.32% - 3.75 ms darknet / 3.02 ms TensorRT - 186.1 MB: [yolov5l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l.trt11.sm120.zip)
+- [yolov5x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0/yolov5x.cfg) - 640x640 - **50.69% AP** (official 50.65%) - TensorRT FP16 50.67% / INT8 50.68% - 4.80 ms darknet / 3.53 ms TensorRT - 346.8 MB: [yolov5x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x.trt11.sm120.zip)
 
-- **Pytorch - Scaled-YOLOv4:** https://github.com/WongKinYiu/ScaledYOLOv4
-- **TensorFlow:** `pip install yolov4` YOLOv4 on TensorFlow 2.0 / TFlite / Android: https://github.com/hunglc007/tensorflow-yolov4-tflite
-    Official TF models: https://github.com/tensorflow/models/tree/master/official/vision/beta/projects/yolo
-    For YOLOv4 - convert `yolov4.weights`/`cfg` files to `yolov4.pb` by using [TNTWEN](https://github.com/TNTWEN/OpenVINO-YOLOV4) project, and to `yolov4.tflite` [TensorFlow-lite](https://www.tensorflow.org/lite/guide/get_started#2_convert_the_model_format)
-- **OpenCV** the fastest implementation of YOLOv4 for CPU (x86/ARM-Android), OpenCV can be compiled with [OpenVINO-backend](https://github.com/opencv/opencv/wiki/Intel's-Deep-Learning-Inference-Engine-backend) for running on (Myriad X / USB Neural Compute Stick / Arria FPGA), use `yolov4.weights`/`cfg` with: [C++ example](https://github.com/opencv/opencv/blob/8c25a8eb7b10fb50cda323ee6bec68aa1a9ce43c/samples/dnn/object_detection.cpp#L192-L221) or [Python example](https://github.com/opencv/opencv/blob/8c25a8eb7b10fb50cda323ee6bec68aa1a9ce43c/samples/dnn/object_detection.py#L129-L150)
-- **Intel OpenVINO 2021.2:** supports YOLOv4 (NPU Myriad X / USB Neural Compute Stick / Arria FPGA): https://devmesh.intel.com/projects/openvino-yolov4-49c756 read this [manual](https://github.com/TNTWEN/OpenVINO-YOLOV4) (old [manual](https://software.intel.com/en-us/articles/OpenVINO-Using-TensorFlow#converting-a-darknet-yolo-model) ) (for [Scaled-YOLOv4](https://github.com/WongKinYiu/ScaledYOLOv4/tree/yolov4-large) models use https://github.com/Chen-MingChang/pytorch_YOLO_OpenVINO_demo )
-- **PyTorch > ONNX**:
-  - [WongKinYiu/PyTorch_YOLOv4](https://github.com/WongKinYiu/PyTorch_YOLOv4)
-  - [maudzung/3D-YOLOv4](https://github.com/maudzung/Complex-YOLOv4-Pytorch)
-  - [Tianxiaomo/pytorch-YOLOv4](https://github.com/Tianxiaomo/pytorch-YOLOv4)
-  - [YOLOv5](https://github.com/ultralytics/yolov5)
-- **ONNX** on Jetson for YOLOv4: https://developer.nvidia.com/blog/announcing-onnx-runtime-for-jetson/ and https://github.com/ttanzhiqiang/onnx_tensorrt_project
-- **nVidia Transfer Learning Toolkit (TLT>=3.0)** Training and Detection https://docs.nvidia.com/metropolis/TLT/tlt-user-guide/text/object_detection/yolo_v4.html
-- **TensorRT+tkDNN**: https://github.com/ceccocats/tkDNN#fps-results
-- **Deepstream 5.0 / TensorRT for YOLOv4** https://github.com/NVIDIA-AI-IOT/yolov4_deepstream or https://github.com/marcoslucianops/DeepStream-Yolo read [Yolo is natively supported in DeepStream 4.0](https://news.developer.nvidia.com/deepstream-sdk-4-now-available/) and [PDF](https://docs.nvidia.com/metropolis/deepstream/Custom_YOLO_Model_in_the_DeepStream_YOLO_App.pdf). Additionally [jkjung-avt/tensorrt_demos](https://github.com/jkjung-avt/tensorrt_demos) or [wang-xinyu/tensorrtx](https://github.com/wang-xinyu/tensorrtx)
-- **Triton Inference Server / TensorRT** https://github.com/isarsoft/yolov4-triton-tensorrt
-- **DirectML** https://github.com/microsoft/DirectML/tree/master/Samples/yolov4
-- **OpenCL** (Intel, AMD, Mali GPUs for macOS & GNU/Linux) https://github.com/sowson/darknet
-- **HIP** for Training and Detection on AMD GPU https://github.com/os-hackathon/darknet
-- **ROS** (Robot Operating System) https://github.com/engcang/ros-yolo-sort
-- **Xilinx Zynq Ultrascale+ Deep Learning Processor (DPU) ZCU102/ZCU104:** https://github.com/Xilinx/Vitis-In-Depth-Tutorial/tree/master/Machine_Learning/Design_Tutorials/07-yolov4-tutorial
-- **Amazon Neurochip / Amazon EC2 Inf1 instances** 1.85 times higher throughput and 37% lower cost per image for TensorFlow based YOLOv4 model, using Keras [URL](https://aws.amazon.com/ru/blogs/machine-learning/improving-performance-for-deep-learning-based-object-detection-with-an-aws-neuron-compiled-yolov4-model-on-aws-inferentia/)
-- **TVM** - compilation of deep learning models (Keras, MXNet, PyTorch, Tensorflow, CoreML, DarkNet) into minimum deployable modules on diverse hardware backend (CPUs, GPUs, FPGA, and specialized accelerators): https://tvm.ai/about
-- **Tencent/ncnn:** the fastest inference of YOLOv4 on mobile phone CPU: https://github.com/Tencent/ncnn
-- **OpenDataCam** - It detects, tracks and counts moving objects by using YOLOv4: https://github.com/opendatacam/opendatacam#-hardware-pre-requisite
-- **Netron** - Visualizer for neural networks: https://github.com/lutzroeder/netron
+**YOLOv5 v7.0 P6**
 
-#### Datasets
+- [yolov5n6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0_P6/yolov5n6.cfg) - 1280x1280 - **36.03% AP** (official 36.04%) - TensorRT FP16 36.06% / INT8 35.24% - 5.06 ms darknet / 6.06 ms TensorRT - 13.0 MB: [yolov5n6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5n6.trt11.sm120.zip)
+- [yolov5s6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0_P6/yolov5s6.cfg) - 1280x1280 - **44.87% AP** (official 44.85%) - TensorRT FP16 44.88% / INT8 44.27% - 5.32 ms darknet / 5.98 ms TensorRT - 50.5 MB: [yolov5s6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5s6.trt11.sm120.zip)
+- [yolov5m6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0_P6/yolov5m6.cfg) - 1280x1280 - **51.29% AP** (official 51.26%) - TensorRT FP16 51.29% / INT8 50.88% - 7.81 ms darknet / 9.58 ms TensorRT - 142.8 MB: [yolov5m6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5m6.trt11.sm120.zip)
+- [yolov5l6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0_P6/yolov5l6.cfg) - 1280x1280 - **53.71% AP** (official 53.69%) - TensorRT FP16 53.72% / INT8 53.05% - 9.20 ms darknet / 11.87 ms TensorRT - 306.9 MB: [yolov5l6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5l6.trt11.sm120.zip)
+- [yolov5x6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv5_v7_0_P6/yolov5x6.cfg) - 1280x1280 - **55.04% AP** (official 55.04%) - TensorRT FP16 55.04% / INT8 54.60% - 12.86 ms darknet / 11.64 ms TensorRT - 562.9 MB: [yolov5x6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov5x6.trt11.sm120.zip)
 
-- MS COCO: use `./scripts/get_coco_dataset.sh` to get labeled MS COCO detection dataset
-- OpenImages: use `python ./scripts/get_openimages_dataset.py` for labeling train detection dataset
-- Pascal VOC: use `python ./scripts/voc_label.py` for labeling Train/Test/Val detection datasets
-- ILSVRC2012 (ImageNet classification): use `./scripts/get_imagenet_train.sh` (also `imagenet_label.sh` for labeling valid set)
-- German/Belgium/Russian/LISA/MASTIF Traffic Sign Datasets for Detection - use this parser: https://github.com/angeligareta/Datasets2Darknet#detection-task
-- List of other datasets: https://github.com/AlexeyAB/darknet/tree/master/scripts#datasets
+**YOLOv3 (ultralytics/yolov3)**
 
-### Improvements in this repository
+- [yolov3-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_ultralytics_yolov3/yolov3-pt.cfg) - 640x640 - **46.74% AP** (official 46.68%) - TensorRT FP16 46.74% / INT8 46.66% - 3.60 ms darknet / 3.10 ms TensorRT - 247.7 MB: [yolov3-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-pt.trt11.sm120.zip)
+- [yolov3-spp-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_ultralytics_yolov3/yolov3-spp-pt.cfg) - 640x640 - **47.74% AP** (official 47.68%) - TensorRT FP16 47.76% / INT8 47.65% - 4.38 ms darknet / 3.04 ms TensorRT - 251.9 MB: [yolov3-spp-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-spp-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-spp-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-spp-pt.trt11.sm120.zip)
+- [yolov3-tiny-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_ultralytics_yolov3/yolov3-tiny-pt.cfg) - 640x640 - **18.90% AP** (official 18.88%) - TensorRT FP16 18.91% / INT8 18.57% - 2.30 ms darknet / 1.81 ms TensorRT - 35.4 MB: [yolov3-tiny-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tiny-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tiny-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tiny-pt.trt11.sm120.zip)
 
-- developed State-of-the-Art object detector YOLOv4
-- added State-of-Art models: CSP, PRN, EfficientNet
-- added layers: [conv_lstm], [scale_channels] SE/ASFF/BiFPN, [local_avgpool], [sam], [Gaussian_yolo], [reorg3d] (fixed [reorg]), fixed [batchnorm]
-- added the ability for training recurrent models (with layers conv-lstm`[conv_lstm]`/conv-rnn`[crnn]`) for accurate detection on video
-- added data augmentation: `[net] mixup=1 cutmix=1 mosaic=1 blur=1`. Added activations: SWISH, MISH, NORM_CHAN, NORM_CHAN_SOFTMAX
-- added the ability for training with GPU-processing using CPU-RAM to increase the mini_batch_size and increase accuracy (instead of batch-norm sync)
-- improved binary neural network performance **2x-4x times** for Detection on CPU and GPU if you trained your own weights by using this XNOR-net model (bit-1 inference) : https://github.com/AlexeyAB/darknet/blob/master/cfg/yolov3-tiny_xnor.cfg
-- improved neural network performance **~7%** by fusing 2 layers into 1: Convolutional + Batch-norm
-- improved performance: Detection **2x times**, on GPU Volta/Turing (Tesla V100, GeForce RTX, ...) using Tensor Cores if `CUDNN_HALF` defined in the `Makefile` or `darknet.sln`
-- improved performance **~1.2x** times on FullHD, **~2x** times on 4K, for detection on the video (file/stream) using `darknet detector demo`...
-- improved performance **3.5 X times** of data augmentation for training (using OpenCV SSE/AVX functions instead of hand-written functions) - removes bottleneck for training on multi-GPU or GPU Volta
-- improved performance of detection and training on Intel CPU with AVX (Yolo v3 **~85%**)
-- optimized memory allocation during network resizing when `random=1`
-- optimized GPU initialization for detection - we use batch=1 initially instead of re-init with batch=1
-- added correct calculation of **mAP, F1, IoU, Precision-Recall** using command `darknet detector map`...
-- added drawing of chart of average-Loss and accuracy-mAP (`-map` flag) during training
-- run `./darknet detector demo ... -json_port 8070 -mjpeg_port 8090` as JSON and MJPEG server to get results online over the network by using your soft or Web-browser
-- added calculation of anchors for training
-- added example of Detection and Tracking objects: https://github.com/AlexeyAB/darknet/blob/master/src/yolo_console_dll.cpp
-- run-time tips and warnings if you use incorrect cfg-file or dataset
-- added support for Windows
-- many other fixes of code...
+**YOLOv9 (official)**
 
-And added manual - [How to train Yolo v4-v2 (to detect your custom objects)](#how-to-train-to-detect-your-custom-objects)
+- [yolov9-t.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_official/yolov9-t.cfg) - 640x640 - **38.25% AP** (official 38.25%) - TensorRT FP16 38.25% / INT8 37.57% - 10.11 ms darknet / 3.16 ms TensorRT - 8.0 MB: [yolov9-t.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-t.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-t.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-t.trt11.sm120.zip)
+- [yolov9-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_official/yolov9-s.cfg) - 640x640 - **46.85% AP** (official 46.85%) - TensorRT FP16 46.85% / INT8 46.65% - 10.84 ms darknet / 2.93 ms TensorRT - 28.4 MB: [yolov9-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-s.trt11.sm120.zip)
+- [yolov9-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_official/yolov9-m.cfg) - 640x640 - **51.43% AP** (official 51.43%) - TensorRT FP16 51.41% / INT8 51.18% - 8.74 ms darknet / 3.06 ms TensorRT - 79.9 MB: [yolov9-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-m.trt11.sm120.zip)
+- [yolov9-c.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_official/yolov9-c.cfg) - 640x640 - **52.98% AP** (official 52.99%) - TensorRT FP16 52.99% / INT8 52.80% - 9.20 ms darknet / 3.28 ms TensorRT - 101.2 MB: [yolov9-c.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-c.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-c.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-c.trt11.sm120.zip)
+- [yolov9-e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv9_official/yolov9-e.cfg) - 640x640 - **55.59% AP** (official 55.59%) - TensorRT FP16 55.59% / INT8 55.39% - 16.00 ms darknet / 5.06 ms TensorRT - 229.4 MB: [yolov9-e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov9-e.trt11.sm120.zip)
 
-Also, you might be interested in using a simplified repository where is implemented INT8-quantization (+30% speedup and -1% mAP reduced): https://github.com/AlexeyAB/yolo2_light
+**GELAN (official)**
+
+- [gelan-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/GELAN_official/gelan-s.cfg) - 640x640 - **46.66% AP** (official 46.66%) - TensorRT FP16 46.64% / INT8 46.39% - 10.89 ms darknet / 3.28 ms TensorRT - 28.4 MB: [gelan-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-s.trt11.sm120.zip)
+- [gelan-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/GELAN_official/gelan-m.cfg) - 640x640 - **51.08% AP** (official 51.07%) - TensorRT FP16 51.08% / INT8 50.99% - 10.41 ms darknet / 2.98 ms TensorRT - 79.9 MB: [gelan-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-m.trt11.sm120.zip)
+- [gelan-c.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/GELAN_official/gelan-c.cfg) - 640x640 - **52.55% AP** (official 52.55%) - TensorRT FP16 52.55% / INT8 52.19% - 9.02 ms darknet / 3.48 ms TensorRT - 101.2 MB: [gelan-c.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-c.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-c.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-c.trt11.sm120.zip)
+- [gelan-e.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/GELAN_official/gelan-e.cfg) - 640x640 - **55.00% AP** (official 55.00%) - TensorRT FP16 55.00% / INT8 54.75% - 14.16 ms darknet / 4.68 ms TensorRT - 229.4 MB: [gelan-e.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-e.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-e.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/gelan-e.trt11.sm120.zip)
+
+**ScaledYOLOv4 (yolov4-large)**
+
+- [yolov4-p5-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/ScaledYOLOv4_yolov4_large/yolov4-p5-pt.cfg) - 896x896 - **51.23% AP** (official 51.24%) - TensorRT FP16 51.26% / INT8 50.81% - 7.71 ms darknet / 7.82 ms TensorRT - 283.2 MB: [yolov4-p5-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5-pt.trt11.sm120.zip)
+- [yolov4-p5_-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/ScaledYOLOv4_yolov4_large/yolov4-p5_-pt.cfg) - 896x896 - **51.70% AP** (official 51.66%) - TensorRT FP16 51.68% / INT8 51.26% - 8.92 ms darknet / 6.73 ms TensorRT - 283.2 MB: [yolov4-p5_-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5_-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5_-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5_-pt.trt11.sm120.zip)
+- [yolov4-p6-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/ScaledYOLOv4_yolov4_large/yolov4-p6-pt.cfg) - 1280x1280 - **53.87% AP** (official 53.86%) - TensorRT FP16 53.88% / INT8 53.53% - 15.07 ms darknet / 10.59 ms TensorRT - 510.1 MB: [yolov4-p6-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6-pt.trt11.sm120.zip)
+- [yolov4-p6_-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/ScaledYOLOv4_yolov4_large/yolov4-p6_-pt.cfg) - 1280x1280 - **54.41% AP** (official 54.40%) - TensorRT FP16 54.42% / INT8 54.03% - 17.14 ms darknet / 11.58 ms TensorRT - 510.1 MB: [yolov4-p6_-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6_-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6_-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6_-pt.trt11.sm120.zip)
+- [yolov4-p7-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/ScaledYOLOv4_yolov4_large/yolov4-p7-pt.cfg) - 1536x1536 - **55.08% AP** (official 55.05%) - 32.74 ms darknet - 1149.9 MB: [yolov4-p7-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p7-pt.weights) (no TensorRT: P7)
+
+**YOLOv3 / YOLOv4 (darknet)**
+
+- [yolov3-tiny.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov3-tiny.cfg) - cfg - **17.12% AP** (official 17.12%) - TensorRT FP16 17.12% / INT8 17.06% - 1.31 ms darknet / 1.57 ms TensorRT - 35.4 MB: [yolov3-tiny.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tiny.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tiny.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-tiny.trt11.sm120.zip)
+- [yolov3.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov3.cfg) - cfg - **38.42% AP** (official 38.42%) - TensorRT FP16 38.43% / INT8 38.71% - 2.82 ms darknet / 2.35 ms TensorRT - 248.0 MB: [yolov3.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3.trt11.sm120.zip)
+- [yolov3-spp.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov3-spp.cfg) - cfg - **43.23% AP** (official 43.23%) - TensorRT FP16 43.22% / INT8 43.07% - 3.74 ms darknet / 2.72 ms TensorRT - 252.2 MB: [yolov3-spp.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-spp.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-spp.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov3-spp.trt11.sm120.zip)
+- [yolov4-tiny.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4-tiny.cfg) - cfg - **22.12% AP** (official 22.12%) - TensorRT FP16 22.11% / INT8 21.64% - 1.39 ms darknet / 2.07 ms TensorRT - 24.3 MB: [yolov4-tiny.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-tiny.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-tiny.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-tiny.trt11.sm120.zip)
+- [yolov4.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4.cfg) - cfg - **51.30% AP** (official 51.30%) - TensorRT FP16 51.30% / INT8 51.17% - 5.26 ms darknet / 5.03 ms TensorRT - 257.7 MB: [yolov4.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4.trt11.sm120.zip)
+- [yolov4-csp.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4-csp.cfg) - cfg - **47.08% AP** (official 47.08%) - TensorRT FP16 47.13% / INT8 46.98% - 4.27 ms darknet / 3.90 ms TensorRT - 211.9 MB: [yolov4-csp.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp.trt11.sm120.zip)
+- [yolov4-csp-swish.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4-csp-swish.cfg) - cfg - **49.52% AP** (official 49.52%) - TensorRT FP16 49.55% / INT8 49.21% - 5.07 ms darknet / 5.18 ms TensorRT - 211.9 MB: [yolov4-csp-swish.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-swish.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-swish.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-swish.trt11.sm120.zip)
+- [yolov4-csp-s-mish.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4-csp-s-mish.cfg) - cfg - **40.58% AP** (official 40.58%) - TensorRT FP16 40.58% / INT8 40.18% - 3.51 ms darknet / 3.69 ms TensorRT - 33.2 MB: [yolov4-csp-s-mish.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-s-mish.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-s-mish.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-s-mish.trt11.sm120.zip)
+- [yolov4-csp-x-swish.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4-csp-x-swish.cfg) - cfg - **51.12% AP** (official 51.12%) - TensorRT FP16 51.11% / INT8 51.12% - 6.49 ms darknet / 5.45 ms TensorRT - 399.4 MB: [yolov4-csp-x-swish.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-x-swish.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-x-swish.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-csp-x-swish.trt11.sm120.zip)
+- [yolov4x-mish.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4x-mish.cfg) - cfg - **50.30% AP** (official 50.29%) - TensorRT FP16 50.29% / INT8 49.95% - 6.51 ms darknet / 5.76 ms TensorRT - 399.4 MB: [yolov4x-mish.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4x-mish.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4x-mish.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4x-mish.trt11.sm120.zip)
+- [yolov4-p5.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4-p5.cfg) - cfg - **51.40% AP** (official 51.40%) - TensorRT FP16 51.40% / INT8 51.03% - 10.48 ms darknet / 8.86 ms TensorRT - 283.7 MB: [yolov4-p5.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p5.trt11.sm120.zip)
+- [yolov4-p6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv3_YOLOv4_darknet/yolov4-p6.cfg) - cfg - **53.81% AP** (official 53.82%) - TensorRT FP16 53.82% / INT8 53.64% - 21.03 ms darknet / 16.81 ms TensorRT - 510.9 MB: [yolov4-p6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov4-p6.trt11.sm120.zip)
+
+**YOLOv6 (meituan 0.4.0)**
+
+- [yolov6n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6n.cfg) - 640x640 - **37.51% AP** (official 37.51%) - TensorRT FP16 37.52% / INT8 36.75% - 6.47 ms darknet / 3.51 ms TensorRT - 18.6 MB: [yolov6n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6n.trt11.sm120.zip)
+- [yolov6s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6s.cfg) - 640x640 - **44.98% AP** (official 44.98%) - TensorRT FP16 44.99% / INT8 42.06% - 8.18 ms darknet / 2.22 ms TensorRT - 74.2 MB: [yolov6s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s.trt11.sm120.zip)
+- [yolov6m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6m.cfg) - 640x640 - **49.99% AP** (official 49.99%) - TensorRT FP16 49.99% / INT8 49.54% - 8.82 ms darknet / 4.45 ms TensorRT - 139.5 MB: [yolov6m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m.trt11.sm120.zip)
+- [yolov6l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6l.cfg) - 640x640 - **52.80% AP** (official 52.80%) - TensorRT FP16 52.79% / INT8 52.63% - 10.55 ms darknet / 5.15 ms TensorRT - 238.5 MB: [yolov6l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l.trt11.sm120.zip)
+- [yolov6n6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6n6.cfg) - 1280x1280 - **44.90% AP** (official 44.90%) - TensorRT FP16 44.88% / INT8 41.82% - 9.32 ms darknet / 7.07 ms TensorRT - 41.5 MB: [yolov6n6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6n6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6n6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6n6.trt11.sm120.zip)
+- [yolov6s6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6s6.cfg) - 1280x1280 - **50.28% AP** (official 50.27%) - TensorRT FP16 50.26% / INT8 47.50% - 12.83 ms darknet / 7.16 ms TensorRT - 165.6 MB: [yolov6s6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s6.trt11.sm120.zip)
+- [yolov6m6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6m6.cfg) - 1280x1280 - **55.15% AP** (official 55.15%) - TensorRT FP16 55.15% / INT8 54.94% - 13.01 ms darknet / 9.64 ms TensorRT - 318.6 MB: [yolov6m6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m6.trt11.sm120.zip)
+- [yolov6l6.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6l6.cfg) - 1280x1280 - **57.15% AP** (official 57.15%) - TensorRT FP16 57.14% / INT8 56.95% - 21.18 ms darknet / 12.11 ms TensorRT - 561.6 MB: [yolov6l6.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l6.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l6.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l6.trt11.sm120.zip)
+- [yolov6s_mbla.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6s_mbla.cfg) - 640x640 - **47.00% AP** (official 47.00%) - TensorRT FP16 47.01% / INT8 46.68% - 12.04 ms darknet / 3.51 ms TensorRT - 46.5 MB: [yolov6s_mbla.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s_mbla.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s_mbla.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6s_mbla.trt11.sm120.zip)
+- [yolov6m_mbla.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6m_mbla.cfg) - 640x640 - **50.32% AP** (official 50.32%) - TensorRT FP16 50.34% / INT8 50.21% - 10.99 ms darknet / 4.72 ms TensorRT - 104.3 MB: [yolov6m_mbla.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m_mbla.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m_mbla.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6m_mbla.trt11.sm120.zip)
+- [yolov6l_mbla.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6l_mbla.cfg) - 640x640 - **51.99% AP** (official 51.98%) - TensorRT FP16 51.98% / INT8 51.75% - 11.62 ms darknet / 3.51 ms TensorRT - 185.1 MB: [yolov6l_mbla.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l_mbla.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l_mbla.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6l_mbla.trt11.sm120.zip)
+- [yolov6x_mbla.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv6_meituan_0_4_0/yolov6x_mbla.cfg) - 640x640 - **53.48% AP** (official 53.48%) - TensorRT FP16 53.47% / INT8 53.32% - 13.56 ms darknet / 5.81 ms TensorRT - 315.4 MB: [yolov6x_mbla.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6x_mbla.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6x_mbla.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov6x_mbla.trt11.sm120.zip)
+
+**YOLOv10 (THU-MIG)**
+
+- [yolov10n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_THU_MIG/yolov10n.cfg) - 640x640 - **38.51% AP** (official 38.52%) - TensorRT FP16 38.52% / INT8 36.31% - 11.89 ms darknet / 4.71 ms TensorRT - 9.2 MB: [yolov10n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10n.trt11.sm120.zip)
+- [yolov10s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_THU_MIG/yolov10s.cfg) - 640x640 - **46.22% AP** (official 46.24%) - TensorRT FP16 46.22% / INT8 44.26% - 11.09 ms darknet / 4.89 ms TensorRT - 29.0 MB: [yolov10s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10s.trt11.sm120.zip)
+- [yolov10m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_THU_MIG/yolov10m.cfg) - 640x640 - **51.10% AP** (official 51.08%) - TensorRT FP16 51.09% / INT8 50.91% - 13.88 ms darknet / 5.10 ms TensorRT - 61.4 MB: [yolov10m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10m.trt11.sm120.zip)
+- [yolov10b.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_THU_MIG/yolov10b.cfg) - 640x640 - **52.45% AP** (official 52.45%) - TensorRT FP16 52.45% / INT8 52.31% - 13.64 ms darknet / 5.30 ms TensorRT - 76.3 MB: [yolov10b.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10b.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10b.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10b.trt11.sm120.zip)
+- [yolov10l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_THU_MIG/yolov10l.cfg) - 640x640 - **53.09% AP** (official 53.10%) - TensorRT FP16 53.10% / INT8 52.94% - 15.05 ms darknet / 5.89 ms TensorRT - 97.5 MB: [yolov10l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10l.trt11.sm120.zip)
+- [yolov10x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv10_THU_MIG/yolov10x.cfg) - 640x640 - **54.42% AP** (official 54.43%) - TensorRT FP16 54.41% / INT8 54.33% - 14.92 ms darknet / 6.12 ms TensorRT - 117.9 MB: [yolov10x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov10x.trt11.sm120.zip)
+
+**YOLOv12 turbo (sunsmarterjie)**
+
+- [yolov12n-turbo.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_turbo_sunsmarterjie/yolov12n-turbo.cfg) - 640x640 - **40.36% AP** (official 40.36%) - TensorRT FP16 40.36% / INT8 40.09% - 13.32 ms darknet / 4.65 ms TensorRT - 10.2 MB: [yolov12n-turbo.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12n-turbo.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12n-turbo.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12n-turbo.trt11.sm120.zip)
+- [yolov12s-turbo.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_turbo_sunsmarterjie/yolov12s-turbo.cfg) - 640x640 - **47.60% AP** (official 47.60%) - TensorRT FP16 47.60% / INT8 47.56% - 8.65 ms darknet / 3.71 ms TensorRT - 36.4 MB: [yolov12s-turbo.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12s-turbo.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12s-turbo.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12s-turbo.trt11.sm120.zip)
+- [yolov12m-turbo.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_turbo_sunsmarterjie/yolov12m-turbo.cfg) - 640x640 - **52.50% AP** (official 52.49%) - TensorRT FP16 52.50% / INT8 51.90% - 9.04 ms darknet / 4.48 ms TensorRT - 78.6 MB: [yolov12m-turbo.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12m-turbo.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12m-turbo.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12m-turbo.trt11.sm120.zip)
+- [yolov12l-turbo.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_turbo_sunsmarterjie/yolov12l-turbo.cfg) - 640x640 - **53.84% AP** (official 53.84%) - TensorRT FP16 53.86% / INT8 53.36% - 14.77 ms darknet / 6.09 ms TensorRT - 105.8 MB: [yolov12l-turbo.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12l-turbo.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12l-turbo.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12l-turbo.trt11.sm120.zip)
+- [yolov12x-turbo.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_turbo_sunsmarterjie/yolov12x-turbo.cfg) - 640x640 - **55.44% AP** (official 55.44%) - TensorRT FP16 55.43% / INT8 55.40% - 11.74 ms darknet / 6.04 ms TensorRT - 237.4 MB: [yolov12x-turbo.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12x-turbo.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12x-turbo.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12x-turbo.trt11.sm120.zip)
+
+**YOLOv12 v1.0 (sunsmarterjie)**
+
+- [yolov12n-v1.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_v1_0_sunsmarterjie/yolov12n-v1.cfg) - 640x640 - **40.56% AP** (official 40.56%) - TensorRT FP16 40.56% / INT8 40.44% - 8.57 ms darknet / 3.07 ms TensorRT - 10.4 MB: [yolov12n-v1.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12n-v1.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12n-v1.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12n-v1.trt11.sm120.zip)
+- [yolov12s-v1.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_v1_0_sunsmarterjie/yolov12s-v1.cfg) - 640x640 - **47.97% AP** (official 47.96%) - TensorRT FP16 47.97% / INT8 47.94% - 8.85 ms darknet / 3.35 ms TensorRT - 37.0 MB: [yolov12s-v1.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12s-v1.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12s-v1.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12s-v1.trt11.sm120.zip)
+- [yolov12m-v1.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_v1_0_sunsmarterjie/yolov12m-v1.cfg) - 640x640 - **52.49% AP** (official 52.50%) - TensorRT FP16 52.49% / INT8 52.16% - 11.04 ms darknet / 4.74 ms TensorRT - 80.7 MB: [yolov12m-v1.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12m-v1.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12m-v1.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12m-v1.trt11.sm120.zip)
+- [yolov12l-v1.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_v1_0_sunsmarterjie/yolov12l-v1.cfg) - 640x640 - **53.72% AP** (official 53.73%) - TensorRT FP16 53.71% / INT8 53.28% - 15.17 ms darknet / 5.73 ms TensorRT - 105.6 MB: [yolov12l-v1.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12l-v1.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12l-v1.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12l-v1.trt11.sm120.zip)
+- [yolov12x-v1.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv12_v1_0_sunsmarterjie/yolov12x-v1.cfg) - 640x640 - **55.17% AP** (official 55.17%) - TensorRT FP16 55.17% / INT8 55.12% - 12.04 ms darknet / 6.97 ms TensorRT - 236.5 MB: [yolov12x-v1.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12x-v1.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12x-v1.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov12x-v1.trt11.sm120.zip)
+
+**YOLOv13 (iMoonLab)**
+
+- [yolov13n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv13_iMoonLab/yolov13n.cfg) - 640x640 - **41.61% AP** (official 41.60%) - TensorRT FP16 41.61% / INT8 41.25% - 12.37 ms darknet / 3.05 ms TensorRT - 9.9 MB: [yolov13n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13n.trt11.sm120.zip)
+- [yolov13s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv13_iMoonLab/yolov13s.cfg) - 640x640 - **48.02% AP** (official 48.02%) - TensorRT FP16 48.01% / INT8 47.93% - 9.79 ms darknet / 3.63 ms TensorRT - 36.1 MB: [yolov13s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13s.trt11.sm120.zip)
+- [yolov13l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv13_iMoonLab/yolov13l.cfg) - 640x640 - **53.38% AP** (official 53.38%) - TensorRT FP16 53.38% / INT8 53.35% - 13.29 ms darknet / 6.19 ms TensorRT - 110.3 MB: [yolov13l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13l.trt11.sm120.zip)
+- [yolov13x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv13_iMoonLab/yolov13x.cfg) - 640x640 - **54.82% AP** (official 54.82%) - TensorRT FP16 54.82% / INT8 54.81% - 13.94 ms darknet / 7.61 ms TensorRT - 255.9 MB: [yolov13x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov13x.trt11.sm120.zip)
+
+**YOLO-Master (Tencent)**
+
+- [YOLO-Master-EsMoE-N.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO_Master_Tencent/YOLO-Master-EsMoE-N.cfg) - 640x640 - **42.84% AP** (official 42.84%) - TensorRT FP16 42.85% / INT8 42.72% - 11.84 ms darknet / 3.30 ms TensorRT - 10.7 MB: [YOLO-Master-EsMoE-N.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-N.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-N.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-N.trt11.sm120.zip)
+- [YOLO-Master-EsMoE-S.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO_Master_Tencent/YOLO-Master-EsMoE-S.cfg) - 640x640 - **49.06% AP** (official 49.05%) - TensorRT FP16 49.06% / INT8 49.02% - 14.38 ms darknet / 3.60 ms TensorRT - 38.7 MB: [YOLO-Master-EsMoE-S.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-S.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-S.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-S.trt11.sm120.zip)
+- [YOLO-Master-EsMoE-M.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO_Master_Tencent/YOLO-Master-EsMoE-M.cfg) - 640x640 - **53.05% AP** (official 53.05%) - TensorRT FP16 53.05% / INT8 53.07% - 14.29 ms darknet / 4.73 ms TensorRT - 95.5 MB: [YOLO-Master-EsMoE-M.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-M.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-M.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-EsMoE-M.trt11.sm120.zip)
+- [YOLO-Master-v0.1-N.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO_Master_Tencent/YOLO-Master-v0.1-N.cfg) - 640x640 - **43.06% AP** (official 43.06%) - TensorRT FP16 43.05% / INT8 42.86% - 11.14 ms darknet / 4.01 ms TensorRT - 30.1 MB: [YOLO-Master-v0.1-N.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-N.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-N.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-N.trt11.sm120.zip)
+- [YOLO-Master-v0.1-S.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO_Master_Tencent/YOLO-Master-v0.1-S.cfg) - 640x640 - **49.11% AP** (official 49.11%) - TensorRT FP16 49.12% / INT8 49.06% - 12.43 ms darknet / 4.77 ms TensorRT - 116.5 MB: [YOLO-Master-v0.1-S.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-S.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-S.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-S.trt11.sm120.zip)
+- [YOLO-Master-v0.1-M.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO_Master_Tencent/YOLO-Master-v0.1-M.cfg) - 640x640 - **52.72% AP** (official 52.72%) - TensorRT FP16 52.73% / INT8 52.19% - 13.82 ms darknet / 4.50 ms TensorRT - 208.5 MB: [YOLO-Master-v0.1-M.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-M.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-M.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-M.trt11.sm120.zip)
+- [YOLO-Master-v0.1-L.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLO_Master_Tencent/YOLO-Master-v0.1-L.cfg) - 640x640 - **54.07% AP** (official 54.08%) - TensorRT FP16 54.07% / INT8 53.60% - 15.09 ms darknet / 6.46 ms TensorRT - 233.5 MB: [YOLO-Master-v0.1-L.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-L.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-L.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/YOLO-Master-v0.1-L.trt11.sm120.zip)
+
+**RT-DETRv2 (lyuwenyu)**
+
+- [rtdetrv2-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-s.cfg) - 640x640 - **48.11% AP** (official 48.10%) - TensorRT FP16 48.09% / INT8 47.86% - 9.53 ms darknet / 2.92 ms TensorRT - 81.3 MB: [rtdetrv2-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s.trt11.sm120.zip)
+- [rtdetrv2-m34.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-m34.cfg) - 640x640 - **49.91% AP** (official 49.92%) - TensorRT FP16 49.89% / INT8 49.78% - 10.72 ms darknet / 3.54 ms TensorRT - 126.8 MB: [rtdetrv2-m34.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m34.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m34.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m34.trt11.sm120.zip)
+- [rtdetrv2-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-m.cfg) - 640x640 - **51.95% AP** (official 51.94%) - TensorRT FP16 51.97% / INT8 50.62% - 10.82 ms darknet / 5.17 ms TensorRT - 133.3 MB: [rtdetrv2-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m.trt11.sm120.zip)
+- [rtdetrv2-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-l.cfg) - 640x640 - **53.41% AP** (official 53.41%) - TensorRT FP16 53.38% / INT8 52.09% - 11.80 ms darknet / 3.69 ms TensorRT - 171.2 MB: [rtdetrv2-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l.trt11.sm120.zip)
+- [rtdetrv2-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-x.cfg) - 640x640 - **54.33% AP** (official 54.31%) - TensorRT FP16 54.30% / INT8 54.10% - 14.79 ms darknet / 6.20 ms TensorRT - 302.2 MB: [rtdetrv2-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-x.trt11.sm120.zip)
+- [rtdetrv2-s-dsp.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-s-dsp.cfg) - 640x640 - **47.38% AP** (official 47.36%) - TensorRT FP16 47.37% / INT8 47.15% - 10.64 ms darknet / 4.05 ms TensorRT - 81.3 MB: [rtdetrv2-s-dsp.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-dsp.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-dsp.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-dsp.trt11.sm120.zip)
+- [rtdetrv2-m34-dsp.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-m34-dsp.cfg) - 640x640 - **49.23% AP** (official 49.19%) - TensorRT FP16 49.20% / INT8 49.12% - 12.28 ms darknet / 3.67 ms TensorRT - 126.8 MB: [rtdetrv2-m34-dsp.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m34-dsp.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m34-dsp.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m34-dsp.trt11.sm120.zip)
+- [rtdetrv2-m-dsp.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-m-dsp.cfg) - 640x640 - **51.37% AP** (official 51.39%) - TensorRT FP16 51.39% / INT8 50.03% - 10.35 ms darknet / 3.65 ms TensorRT - 133.3 MB: [rtdetrv2-m-dsp.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m-dsp.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m-dsp.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-m-dsp.trt11.sm120.zip)
+- [rtdetrv2-l-dsp.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-l-dsp.cfg) - 640x640 - **52.88% AP** (official 52.87%) - TensorRT FP16 52.87% / INT8 51.67% - 15.28 ms darknet / 3.94 ms TensorRT - 171.2 MB: [rtdetrv2-l-dsp.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l-dsp.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l-dsp.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l-dsp.trt11.sm120.zip)
+- [rtdetrv2-s-sp1.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-s-sp1.cfg) - 640x640 - **47.35% AP** (official 47.33%) - TensorRT FP16 47.36% / INT8 47.15% - 9.40 ms darknet / 2.57 ms TensorRT - 80.6 MB: [rtdetrv2-s-sp1.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp1.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp1.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp1.trt11.sm120.zip)
+- [rtdetrv2-s-sp2.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-s-sp2.cfg) - 640x640 - **47.70% AP** (official 47.70%) - TensorRT FP16 47.70% / INT8 47.48% - 9.63 ms darknet / 2.69 ms TensorRT - 80.9 MB: [rtdetrv2-s-sp2.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp2.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp2.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp2.trt11.sm120.zip)
+- [rtdetrv2-s-sp3.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-s-sp3.cfg) - 640x640 - **47.78% AP** (official 47.77%) - TensorRT FP16 47.75% / INT8 47.52% - 9.46 ms darknet / 4.36 ms TensorRT - 81.1 MB: [rtdetrv2-s-sp3.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp3.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp3.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-sp3.trt11.sm120.zip)
+- [rtdetrv2-hgl.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-hgl.cfg) - 640x640 - **52.86% AP** (official 52.85%) - TensorRT FP16 52.85% / INT8 52.87% - 11.31 ms darknet / 3.76 ms TensorRT - 131.4 MB: [rtdetrv2-hgl.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgl.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgl.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgl.trt11.sm120.zip)
+- [rtdetrv2-hgx.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-hgx.cfg) - 640x640 - **54.70% AP** (official 54.70%) - TensorRT FP16 54.67% / INT8 54.72% - 14.33 ms darknet / 5.84 ms TensorRT - 265.5 MB: [rtdetrv2-hgx.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgx.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgx.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgx.trt11.sm120.zip)
+- [rtdetrv2-hgh.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-hgh.cfg) - 640x640 - **56.33% AP** (official 56.33%) - TensorRT FP16 56.31% / INT8 56.36% - 19.87 ms darknet / 5.75 ms TensorRT - 493.2 MB: [rtdetrv2-hgh.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgh.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgh.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-hgh.trt11.sm120.zip)
+- [rtdetrv2-s-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-s-o365.cfg) - 640x640 - **49.02% AP** (official 49.02%) - TensorRT FP16 49.02% / INT8 48.92% - 9.67 ms darknet / 3.08 ms TensorRT - 81.3 MB: [rtdetrv2-s-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-s-o365.trt11.sm120.zip)
+- [rtdetrv2-l-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-l-o365.cfg) - 640x640 - **55.25% AP** (official 55.25%) - TensorRT FP16 55.20% / INT8 55.10% - 13.36 ms darknet / 4.37 ms TensorRT - 171.2 MB: [rtdetrv2-l-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-l-o365.trt11.sm120.zip)
+- [rtdetrv2-x-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv2_lyuwenyu/rtdetrv2-x-o365.cfg) - 640x640 - **56.23% AP** (official 56.24%) - TensorRT FP16 56.23% / INT8 55.99% - 14.20 ms darknet / 5.53 ms TensorRT - 302.2 MB: [rtdetrv2-x-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-x-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-x-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv2-x-o365.trt11.sm120.zip)
+
+**RT-DETR v1 (lyuwenyu, from Paddle)**
+
+- [rtdetr-r18.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r18.cfg) - 640x640 - **46.41% AP** (official 46.40%) - TensorRT FP16 46.40% / INT8 46.29% - 10.26 ms darknet / 2.61 ms TensorRT - 81.3 MB: [rtdetr-r18.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r18.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r18.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r18.trt11.sm120.zip)
+- [rtdetr-r34.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r34.cfg) - 640x640 - **48.88% AP** (official 48.85%) - TensorRT FP16 48.86% / INT8 48.66% - 10.56 ms darknet / 4.77 ms TensorRT - 126.8 MB: [rtdetr-r34.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r34.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r34.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r34.trt11.sm120.zip)
+- [rtdetr-r50m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r50m.cfg) - 640x640 - **51.36% AP** (official 51.33%) - TensorRT FP16 51.33% / INT8 50.94% - 10.61 ms darknet / 2.94 ms TensorRT - 133.3 MB: [rtdetr-r50m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50m.trt11.sm120.zip)
+- [rtdetr-r50.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r50.cfg) - 640x640 - **53.07% AP** (official 53.06%) - TensorRT FP16 53.03% / INT8 52.61% - 15.69 ms darknet / 4.07 ms TensorRT - 171.2 MB: [rtdetr-r50.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50.trt11.sm120.zip)
+- [rtdetr-r101.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r101.cfg) - 640x640 - **54.33% AP** (official 54.31%) - TensorRT FP16 54.32% / INT8 54.09% - 13.91 ms darknet / 4.41 ms TensorRT - 302.2 MB: [rtdetr-r101.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r101.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r101.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r101.trt11.sm120.zip)
+- [rtdetr-r18-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r18-o365.cfg) - 640x640 - **49.02% AP** (official 49.02%) - TensorRT FP16 49.01% / INT8 48.79% - 9.65 ms darknet / 3.71 ms TensorRT - 81.3 MB: [rtdetr-r18-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r18-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r18-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r18-o365.trt11.sm120.zip)
+- [rtdetr-r50-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r50-o365.cfg) - 640x640 - **55.25% AP** (official 55.25%) - TensorRT FP16 55.19% / INT8 55.11% - 11.21 ms darknet / 3.47 ms TensorRT - 171.2 MB: [rtdetr-r50-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r50-o365.trt11.sm120.zip)
+- [rtdetr-r101-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_v1_lyuwenyu_from_Paddle/rtdetr-r101-o365.cfg) - 640x640 - **56.22% AP** (official 56.24%) - TensorRT FP16 56.23% / INT8 55.99% - 17.54 ms darknet / 5.85 ms TensorRT - 302.2 MB: [rtdetr-r101-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r101-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r101-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-r101-o365.trt11.sm120.zip)
+
+**D-FINE (Peterande)**
+
+- [dfine-n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Peterande/dfine-n.cfg) - 640x640 - **42.80% AP** (official 42.79%) - TensorRT FP16 42.78% / INT8 42.75% - 10.45 ms darknet / 2.46 ms TensorRT - 15.5 MB: [dfine-n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-n.trt11.sm120.zip)
+- [dfine-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Peterande/dfine-s.cfg) - 640x640 - **48.51% AP** (official 48.54%) - TensorRT FP16 48.48% / INT8 48.55% - 11.44 ms darknet / 5.01 ms TensorRT - 42.6 MB: [dfine-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-s.trt11.sm120.zip)
+- [dfine-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Peterande/dfine-m.cfg) - 640x640 - **52.27% AP** (official 52.28%) - TensorRT FP16 52.27% / INT8 52.26% - 15.11 ms darknet / 4.38 ms TensorRT - 79.2 MB: [dfine-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-m.trt11.sm120.zip)
+- [dfine-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Peterande/dfine-l.cfg) - 640x640 - **53.98% AP** (official 53.98%) - TensorRT FP16 53.94% / INT8 53.90% - 14.05 ms darknet / 6.15 ms TensorRT - 126.2 MB: [dfine-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-l.trt11.sm120.zip)
+- [dfine-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Peterande/dfine-x.cfg) - 640x640 - **55.74% AP** (official 55.76%) - TensorRT FP16 55.72% / INT8 55.80% - 15.79 ms darknet / 5.53 ms TensorRT - 250.0 MB: [dfine-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-x.trt11.sm120.zip)
+
+**D-FINE Objects365 -> COCO (Peterande)**
+
+- [dfine-s-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Objects365_COCO_Peterande/dfine-s-o365.cfg) - 640x640 - **50.71% AP** (official 50.70%) - TensorRT FP16 50.69% / INT8 50.64% - 10.73 ms darknet / 5.54 ms TensorRT - 42.6 MB: [dfine-s-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-s-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-s-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-s-o365.trt11.sm120.zip)
+- [dfine-m-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Objects365_COCO_Peterande/dfine-m-o365.cfg) - 640x640 - **55.09% AP** (official 55.09%) - TensorRT FP16 55.02% / INT8 55.05% - 13.43 ms darknet / 4.76 ms TensorRT - 79.2 MB: [dfine-m-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-m-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-m-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-m-o365.trt11.sm120.zip)
+- [dfine-l-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Objects365_COCO_Peterande/dfine-l-o365.cfg) - 640x640 - **57.24% AP** (official 57.26%) - TensorRT FP16 57.22% / INT8 57.17% - 17.26 ms darknet / 4.62 ms TensorRT - 126.2 MB: [dfine-l-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-l-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-l-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-l-o365.trt11.sm120.zip)
+- [dfine-x-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/D_FINE_Objects365_COCO_Peterande/dfine-x-o365.cfg) - 640x640 - **59.32% AP** (official 59.31%) - TensorRT FP16 59.29% / INT8 59.23% - 15.23 ms darknet / 5.79 ms TensorRT - 250.0 MB: [dfine-x-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-x-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-x-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/dfine-x-o365.trt11.sm120.zip)
+
+**DEIM D-FINE (ShihuaHuang95)**
+
+- [deim-dfine-n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_D_FINE_ShihuaHuang95/deim-dfine-n.cfg) - 640x640 - **43.05% AP** (official 43.04%) - TensorRT FP16 43.01% / INT8 42.10% - 10.71 ms darknet / 2.99 ms TensorRT - 15.5 MB: [deim-dfine-n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-n.trt11.sm120.zip)
+- [deim-dfine-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_D_FINE_ShihuaHuang95/deim-dfine-s.cfg) - 640x640 - **48.96% AP** (official 48.95%) - TensorRT FP16 48.93% / INT8 48.88% - 11.75 ms darknet / 2.87 ms TensorRT - 42.6 MB: [deim-dfine-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-s.trt11.sm120.zip)
+- [deim-dfine-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_D_FINE_ShihuaHuang95/deim-dfine-m.cfg) - 640x640 - **52.69% AP** (official 52.69%) - TensorRT FP16 52.67% / INT8 52.63% - 12.86 ms darknet / 4.92 ms TensorRT - 79.2 MB: [deim-dfine-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-m.trt11.sm120.zip)
+- [deim-dfine-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_D_FINE_ShihuaHuang95/deim-dfine-l.cfg) - 640x640 - **54.73% AP** (official 54.74%) - TensorRT FP16 54.73% / INT8 54.70% - 13.71 ms darknet / 5.27 ms TensorRT - 126.2 MB: [deim-dfine-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-l.trt11.sm120.zip)
+- [deim-dfine-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_D_FINE_ShihuaHuang95/deim-dfine-x.cfg) - 640x640 - **56.48% AP** (official 56.47%) - TensorRT FP16 56.47% / INT8 56.45% - 14.68 ms darknet / 6.66 ms TensorRT - 250.0 MB: [deim-dfine-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-x.trt11.sm120.zip)
+- [deim-dfine-x-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_D_FINE_ShihuaHuang95/deim-dfine-x-o365.cfg) - 640x640 - **59.54% AP** (official 59.55%) - TensorRT FP16 59.53% / INT8 59.54% - 16.90 ms darknet / 5.08 ms TensorRT - 250.0 MB: [deim-dfine-x-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-x-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-x-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-dfine-x-o365.trt11.sm120.zip)
+
+**DEIM RT-DETRv2 (ShihuaHuang95)**
+
+- [deim-rtv2-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_RT_DETRv2_ShihuaHuang95/deim-rtv2-s.cfg) - 640x640 - **49.05% AP** (official 49.05%) - TensorRT FP16 49.02% / INT8 48.87% - 8.84 ms darknet / 2.93 ms TensorRT - 81.3 MB: [deim-rtv2-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-s.trt11.sm120.zip)
+- [deim-rtv2-m34.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_RT_DETRv2_ShihuaHuang95/deim-rtv2-m34.cfg) - 640x640 - **50.93% AP** (official 50.94%) - TensorRT FP16 50.89% / INT8 50.86% - 10.84 ms darknet / 3.15 ms TensorRT - 126.7 MB: [deim-rtv2-m34.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-m34.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-m34.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-m34.trt11.sm120.zip)
+- [deim-rtv2-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_RT_DETRv2_ShihuaHuang95/deim-rtv2-m.cfg) - 640x640 - **53.20% AP** (official 53.19%) - TensorRT FP16 53.17% / INT8 53.03% - 10.61 ms darknet / 3.20 ms TensorRT - 133.3 MB: [deim-rtv2-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-m.trt11.sm120.zip)
+- [deim-rtv2-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_RT_DETRv2_ShihuaHuang95/deim-rtv2-l.cfg) - 640x640 - **54.30% AP** (official 54.29%) - TensorRT FP16 54.30% / INT8 54.13% - 14.75 ms darknet / 4.23 ms TensorRT - 171.2 MB: [deim-rtv2-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-l.trt11.sm120.zip)
+- [deim-rtv2-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIM_RT_DETRv2_ShihuaHuang95/deim-rtv2-x.cfg) - 640x640 - **55.48% AP** (official 55.48%) - TensorRT FP16 55.47% / INT8 55.35% - 19.66 ms darknet / 4.49 ms TensorRT - 302.2 MB: [deim-rtv2-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deim-rtv2-x.trt11.sm120.zip)
+
+**RT-DETRv4 (RT-DETRs)**
+
+- [rtdetrv4-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv4_RT_DETRs/rtdetrv4-s.cfg) - 640x640 - **49.83% AP** (official 49.81%) - TensorRT FP16 49.83% / INT8 49.75% - 14.52 ms darknet / 2.91 ms TensorRT - 42.6 MB: [rtdetrv4-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-s.trt11.sm120.zip)
+- [rtdetrv4-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv4_RT_DETRs/rtdetrv4-m.cfg) - 640x640 - **53.65% AP** (official 53.65%) - TensorRT FP16 53.65% / INT8 53.62% - 12.53 ms darknet / 5.99 ms TensorRT - 79.2 MB: [rtdetrv4-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-m.trt11.sm120.zip)
+- [rtdetrv4-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv4_RT_DETRs/rtdetrv4-l.cfg) - 640x640 - **55.43% AP** (official 55.42%) - TensorRT FP16 55.39% / INT8 55.40% - 14.00 ms darknet / 4.23 ms TensorRT - 126.2 MB: [rtdetrv4-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-l.trt11.sm120.zip)
+- [rtdetrv4-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv4_RT_DETRs/rtdetrv4-x.cfg) - 640x640 - **57.00% AP** (official 57.00%) - TensorRT FP16 56.99% / INT8 56.99% - 15.13 ms darknet / 6.32 ms TensorRT - 250.0 MB: [rtdetrv4-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv4-x.trt11.sm120.zip)
+
+**RT-DETR (ultralytics, HGNet)**
+
+- [rtdetr-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_ultralytics_HGNet/rtdetr-l.cfg) - 640x640 - **52.78% AP** (official 52.78%) - TensorRT FP16 52.77% / INT8 52.38% - 17.47 ms darknet / 4.47 ms TensorRT - 134.5 MB: [rtdetr-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-l.trt11.sm120.zip)
+- [rtdetr-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETR_ultralytics_HGNet/rtdetr-x.cfg) - 640x640 - **54.42% AP** (official 54.44%) - TensorRT FP16 54.43% / INT8 54.16% - 17.31 ms darknet / 5.39 ms TensorRT - 272.6 MB: [rtdetr-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetr-x.trt11.sm120.zip)
+
+**RT-DETRv3 (PaddleDetection)**
+
+- [rtdetrv3-r18.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv3_PaddleDetection/rtdetrv3-r18.cfg) - 640x640 - **48.06% AP** (official 48.05%) - TensorRT FP16 48.04% / INT8 47.93% - 9.45 ms darknet / 2.62 ms TensorRT - 81.3 MB: [rtdetrv3-r18.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r18.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r18.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r18.trt11.sm120.zip)
+- [rtdetrv3-r34.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv3_PaddleDetection/rtdetrv3-r34.cfg) - 640x640 - **49.86% AP** (official 49.86%) - TensorRT FP16 49.86% / INT8 49.89% - 13.18 ms darknet / 5.21 ms TensorRT - 126.8 MB: [rtdetrv3-r34.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r34.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r34.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r34.trt11.sm120.zip)
+- [rtdetrv3-r50.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RT_DETRv3_PaddleDetection/rtdetrv3-r50.cfg) - 640x640 - **52.81% AP** (official 52.79%) - TensorRT FP16 52.78% / INT8 52.50% - 12.09 ms darknet / 4.37 ms TensorRT - 171.2 MB: [rtdetrv3-r50.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r50.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r50.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rtdetrv3-r50.trt11.sm120.zip)
+
+**DEIMv2 HGNetv2 (Intellindust)**
+
+- [deimv2-atto.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_HGNetv2_Intellindust/deimv2-atto.cfg) - 320x320 - **23.75% AP** (official 23.73%) - TensorRT FP16 23.75% / INT8 22.90% - 8.31 ms darknet / 2.96 ms TensorRT - 2.1 MB: [deimv2-atto.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-atto.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-atto.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-atto.trt11.sm120.zip)
+- [deimv2-femto.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_HGNetv2_Intellindust/deimv2-femto.cfg) - 416x416 - **30.98% AP** (official 30.98%) - TensorRT FP16 30.99% / INT8 30.86% - 8.34 ms darknet / 2.81 ms TensorRT - 4.1 MB: [deimv2-femto.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-femto.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-femto.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-femto.trt11.sm120.zip)
+- [deimv2-pico.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_HGNetv2_Intellindust/deimv2-pico.cfg) - 640x640 - **38.48% AP** (official 38.47%) - TensorRT FP16 38.46% / INT8 36.77% - 8.90 ms darknet / 4.80 ms TensorRT - 6.4 MB: [deimv2-pico.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-pico.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-pico.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-pico.trt11.sm120.zip)
+- [deimv2-n.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_HGNetv2_Intellindust/deimv2-n.cfg) - 640x640 - **42.97% AP** (official 42.98%) - TensorRT FP16 42.96% / INT8 41.12% - 10.21 ms darknet / 2.95 ms TensorRT - 14.5 MB: [deimv2-n.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-n.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-n.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-n.trt11.sm120.zip)
+
+**DEIMv2 DINOv3 (Intellindust)**
+
+- [deimv2-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_DINOv3_Intellindust/deimv2-s.cfg) - 640x640 - **48.87% AP** (official 48.85%) - TensorRT FP16 48.88% / INT8 48.64% - 16.51 ms darknet / 4.40 ms TensorRT - 47.7 MB: [deimv2-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-s.trt11.sm120.zip)
+- [deimv2-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_DINOv3_Intellindust/deimv2-m.cfg) - 640x640 - **51.39% AP** (official 51.38%) - TensorRT FP16 51.38% / INT8 51.27% - 15.50 ms darknet / 5.35 ms TensorRT - 85.8 MB: [deimv2-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-m.trt11.sm120.zip)
+- [deimv2-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_DINOv3_Intellindust/deimv2-l.cfg) - 640x640 - **54.65% AP** (official 54.63%) - TensorRT FP16 54.64% / INT8 54.52% - 16.29 ms darknet / 6.98 ms TensorRT - 153.2 MB: [deimv2-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-l.trt11.sm120.zip)
+- [deimv2-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/DEIMv2_DINOv3_Intellindust/deimv2-x.cfg) - 640x640 - **56.71% AP** (official 56.70%) - TensorRT FP16 56.70% / INT8 56.52% - 19.48 ms darknet / 7.41 ms TensorRT - 225.6 MB: [deimv2-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/deimv2-x.trt11.sm120.zip)
+
+**RF-DETR (Roboflow)**
+
+- [rfdetr-nano.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RF_DETR_Roboflow/rfdetr-nano.cfg) - 384x384 - **48.42% AP** (official 48.42%) - TensorRT FP16 48.37% / INT8 48.36% - 11.10 ms darknet / 3.14 ms TensorRT - 107.5 MB: [rfdetr-nano.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-nano.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-nano.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-nano.trt11.sm120.zip)
+- [rfdetr-small.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RF_DETR_Roboflow/rfdetr-small.cfg) - 512x512 - **52.95% AP** (official 52.93%) - TensorRT FP16 52.97% / INT8 52.89% - 10.27 ms darknet / 3.24 ms TensorRT - 114.0 MB: [rfdetr-small.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-small.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-small.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-small.trt11.sm120.zip)
+- [rfdetr-medium.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RF_DETR_Roboflow/rfdetr-medium.cfg) - 576x576 - **54.76% AP** (official 54.74%) - TensorRT FP16 54.73% / INT8 54.68% - 11.08 ms darknet / 5.59 ms TensorRT - 120.4 MB: [rfdetr-medium.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-medium.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-medium.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-medium.trt11.sm120.zip)
+- [rfdetr-large.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RF_DETR_Roboflow/rfdetr-large.cfg) - 704x704 - **56.55% AP** (official 56.54%) - TensorRT FP16 56.56% / INT8 56.53% - 11.53 ms darknet / 5.97 ms TensorRT - 121.4 MB: [rfdetr-large.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-large.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-large.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-large.trt11.sm120.zip)
+- [rfdetr-base.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/RF_DETR_Roboflow/rfdetr-base.cfg) - 560x560 - **53.31% AP** (official 53.31%) - TensorRT FP16 53.30% / INT8 53.20% - 10.31 ms darknet / 3.95 ms TensorRT - 107.6 MB: [rfdetr-base.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-base.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-base.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/rfdetr-base.trt11.sm120.zip)
+
+**EdgeCrafter ECDet**
+
+- [ecdet-s.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet/ecdet-s.cfg) - 640x640 - **50.03% AP** (official 50.04%) - TensorRT FP16 50.02% / INT8 49.82% - 13.15 ms darknet / 4.49 ms TensorRT - 48.1 MB: [ecdet-s.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-s.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-s.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-s.trt11.sm120.zip)
+- [ecdet-m.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet/ecdet-m.cfg) - 640x640 - **52.67% AP** (official 52.66%) - TensorRT FP16 52.66% / INT8 52.39% - 12.69 ms darknet / 6.24 ms TensorRT - 90.2 MB: [ecdet-m.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-m.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-m.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-m.trt11.sm120.zip)
+- [ecdet-l.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet/ecdet-l.cfg) - 640x640 - **55.80% AP** (official 55.80%) - TensorRT FP16 55.77% / INT8 55.73% - 13.98 ms darknet / 6.98 ms TensorRT - 155.2 MB: [ecdet-l.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-l.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-l.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-l.trt11.sm120.zip)
+- [ecdet-x.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet/ecdet-x.cfg) - 640x640 - **56.98% AP** (official 56.98%) - TensorRT FP16 56.95% / INT8 56.87% - 14.54 ms darknet / 7.12 ms TensorRT - 220.4 MB: [ecdet-x.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-x.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-x.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-x.trt11.sm120.zip)
+
+**EdgeCrafter ECDet Objects365 -> COCO**
+
+- [ecdet-s-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet_Objects365_COCO/ecdet-s-o365.cfg) - 640x640 - **51.60% AP** (official 51.61%) - TensorRT FP16 51.60% / INT8 51.27% - 12.87 ms darknet / 5.07 ms TensorRT - 48.1 MB: [ecdet-s-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-s-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-s-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-s-o365.trt11.sm120.zip)
+- [ecdet-m-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet_Objects365_COCO/ecdet-m-o365.cfg) - 640x640 - **55.05% AP** (official 55.06%) - TensorRT FP16 55.04% / INT8 55.01% - 12.47 ms darknet / 5.96 ms TensorRT - 90.2 MB: [ecdet-m-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-m-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-m-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-m-o365.trt11.sm120.zip)
+- [ecdet-l-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet_Objects365_COCO/ecdet-l-o365.cfg) - 640x640 - **57.74% AP** (official 57.74%) - TensorRT FP16 57.74% / INT8 57.71% - 13.22 ms darknet / 6.71 ms TensorRT - 155.2 MB: [ecdet-l-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-l-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-l-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-l-o365.trt11.sm120.zip)
+- [ecdet-x-o365.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/EdgeCrafter_ECDet_Objects365_COCO/ecdet-x-o365.cfg) - 640x640 - **58.81% AP** (official 58.82%) - TensorRT FP16 58.79% / INT8 58.79% - 14.68 ms darknet / 7.17 ms TensorRT - 220.4 MB: [ecdet-x-o365.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-x-o365.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-x-o365.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/ecdet-x-o365.trt11.sm120.zip)
+
+**YOLOv7 (WongKinYiu)**
+
+- [yolov7-tiny-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv7_WongKinYiu/yolov7-tiny-pt.cfg) - 640x640 - **37.47% AP** (official 37.45%) - TensorRT FP16 37.48% / INT8 36.90% - 2.63 ms darknet / 2.58 ms TensorRT - 25.0 MB: [yolov7-tiny-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-tiny-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-tiny-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-tiny-pt.trt11.sm120.zip)
+- [yolov7-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv7_WongKinYiu/yolov7-pt.cfg) - 640x640 - **51.23% AP** (official 51.19%) - TensorRT FP16 51.24% / INT8 51.12% - 4.00 ms darknet / 2.66 ms TensorRT - 147.9 MB: [yolov7-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-pt.trt11.sm120.zip)
+- [yolov7x-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv7_WongKinYiu/yolov7x-pt.cfg) - 640x640 - **52.96% AP** (official 52.92%) - TensorRT FP16 52.97% / INT8 52.50% - 6.02 ms darknet / 3.90 ms TensorRT - 285.6 MB: [yolov7x-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7x-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7x-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7x-pt.trt11.sm120.zip)
+- [yolov7-w6-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv7_WongKinYiu/yolov7-w6-pt.cfg) - 1280x1280 - **54.59% AP** (official 54.59%) - TensorRT FP16 54.60% / INT8 54.13% - 8.41 ms darknet / 7.60 ms TensorRT - 282.0 MB: [yolov7-w6-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-w6-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-w6-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-w6-pt.trt11.sm120.zip)
+- [yolov7-e6-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv7_WongKinYiu/yolov7-e6-pt.cfg) - 1280x1280 - **55.94% AP** (official 55.88%) - TensorRT FP16 55.94% / INT8 55.41% - 11.15 ms darknet / 9.04 ms TensorRT - 389.3 MB: [yolov7-e6-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-e6-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-e6-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-e6-pt.trt11.sm120.zip)
+- [yolov7-d6-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv7_WongKinYiu/yolov7-d6-pt.cfg) - 1280x1280 - **56.32% AP** (official 56.30%) - TensorRT FP16 56.31% / INT8 55.69% - 12.70 ms darknet / 11.10 ms TensorRT - 535.7 MB: [yolov7-d6-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-d6-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-d6-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-d6-pt.trt11.sm120.zip)
+- [yolov7-e6e-pt.cfg](https://raw.githubusercontent.com/WongKinYiu/darknet/master/cfg/models/YOLOv7_WongKinYiu/yolov7-e6e-pt.cfg) - 1280x1280 - **56.81% AP** (official 56.76%) - TensorRT FP16 56.79% / INT8 56.40% - 15.71 ms darknet / 10.13 ms TensorRT - 607.6 MB: [yolov7-e6e-pt.weights](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-e6e-pt.weights) - TensorRT [10.16](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-e6e-pt.trt10.sm120.zip) / [11.4](https://github.com/WongKinYiu/darknet/releases/download/v1.0.0/yolov7-e6e-pt.trt11.sm120.zip)
+
+## Requirements
+
+* **Linux** (GCC 13+) or **Windows** (MSVC 2022), **CMake** >= 3.19 (for `CMake` builds), **OpenCV** 4.x / 5.x (optional, needed for the official rect evaluation and YOLOv7 / YOLOv9 augmentation)
+* **CUDA** >= 12.8 and **cuDNN** >= 9 for GPU builds; GPU with compute capability >= 7.5 (Turing ... Blackwell)
+* **TensorRT** 10.x or 11.x (optional, for `darknet trt build` / `-trt`): the C++ headers (`NvInfer.h`) and `libnvinfer` / `libnvinfer_plugin` (the `tensorrt-cu12` pip wheels contain the libraries)
+* Python 3.10+ with `pycocotools` (COCO AP), PyTorch + the official repositories only for converting / comparing models
+
+## How to compile on Linux (using `make`)
+
+```bash
+# GPU: cuDNN, Tensor Core FP16, OpenCV, AVX, OpenMP, shared library
+make -j GPU=1 CUDNN=1 CUDNN_HALF=1 OPENCV=1 AVX=1 OPENMP=1 LIBSO=1 CUDA_PATH=/usr/local/cuda CUDNN_PATH=/usr/local/cuda
+# GPU + TensorRT export (TRT=10 or TRT=11: the major version of the headers and libnvinfer)
+make -j GPU=1 CUDNN=1 CUDNN_HALF=1 OPENCV=1 AVX=1 OPENMP=1 LIBSO=1 TRT=10 TRT_INC=/path/to/TensorRT/include TRT_LIBDIR=/path/to/TensorRT/lib
+# CPU only
+make -j AVX=1 OPENMP=1
+```
+
+* `ARCH=` selects the GPU architectures (default sm_75 ... sm_120 + compute_120 PTX; `ARCH=-arch=native` builds only for the local GPU).
+* Toolchain variables can be overridden: `CC`, `CXX`, `NVCC`, `CUDA_PATH`, `CUDA_INC`, `CUDA_LIBDIR`, `CUDNN_PATH`, `CUDNN_LIBDIR`; `NVRTC_INC` = the directory of `nvrtc.h` if it is not in the CUDA include path (cuDNN SDPA attention backend).
+* `NCCL=1` (with `NCCL_PATH`) is an optional DDP backend; the default P2P backend needs no NCCL.
+
+## How to compile on Linux / Windows (using `CMake`)
+
+```bash
+cmake -S . -B build_release -DENABLE_CUDA=ON -DENABLE_CUDNN=ON -DENABLE_CUDNN_HALF=ON -DENABLE_OPENCV=ON
+cmake --build build_release -j
+# unit / differential tests: -DENABLE_TESTS=ON, then ctest
+```
+
+`-DNVRTC_INCLUDE_DIR=<dir>`: the directory of `nvrtc.h` if it is not in the CUDA toolkit include path (cuDNN SDPA attention backend). The TensorRT export is built with `make` (`TRT=10|11`).
 
 #### How to use on the command line
 
@@ -379,96 +469,161 @@ If you customize build with CMake GUI, darknet executable will be installed in y
 
 - Yolo v4 COCO-model: `./darknet detector demo data/coco.data yolov4.cfg yolov4.weights http://192.168.0.80:8080/video?dummy=param.mjpg -i 0`
 
-### How to compile on Linux/macOS (using `CMake`)
+## How to evaluate AP on MS COCO
 
-The `CMakeLists.txt` will attempt to find installed optional dependencies like CUDA, cudnn, ZED and build against those. It will also create a shared object library file to use `darknet` for code development.
+Every converted cfg starts with a comment that gives its official evaluation protocol (the `detector valid` arguments). `-rect N` = the official rectangular inference (images sorted by aspect ratio, N images per input shape):
 
-To update CMake on Ubuntu, it's better to follow guide here: https://apt.kitware.com/ or https://cmake.org/download/
+| Family | `detector valid` arguments |
+|---|---|
+| ultralytics (NMS heads) | `-nms 0.7 -greedy_nms -max_det 300 -rect 16` |
+| ultralytics / THU end-to-end (one2one) | `-max_det 300 -rect 16` (THU YOLOv10: `-thresh 0` too) |
+| YOLOv5 / YOLOv3 repo, YOLOv7 | `-nms 0.65 -greedy_nms -max_det 300 -rect 32` |
+| Scaled-YOLOv4 | `-nms 0.65 -greedy_nms -max_det 300 -rect 8` |
+| YOLOv9 / GELAN | `-nms 0.7 -greedy_nms -max_det 300 -rect 32` |
+| YOLOv6 | `-thresh 0.03 -nms 0.65 -greedy_nms -max_det 300 -rect 32` |
+| DETR families | `-thresh 0 -max_det 300 -rect 32` (top-300 (query, class) pairs, no NMS) |
+| RT-DETR (ultralytics) | `-thresh 0.001 -max_det 300 -rect 32` |
+| AlexeyAB cfgs (YOLOv3 / YOLOv4) | stock `detector valid` |
 
 ```bash
-git clone https://github.com/AlexeyAB/darknet --recurse-submodules
-cd darknet
-mkdir build_release
-cd build_release
-cmake ..
-cmake --build . --target install --parallel 8
+# writes <results>/coco_results.json; tools_upgrade/coco_eval.py runs darknet and pycocotools in one step
+./darknet detector valid cfg/coco.data cfg/models/YOLOv8/yolov8n.cfg yolov8n.weights -nms 0.7 -greedy_nms -max_det 300 -rect 16
+python tools_upgrade/coco_eval.py --darknet ./darknet --model yolov8n --cfg cfg/models/YOLOv8/yolov8n.cfg --weights yolov8n.weights \
+    --tag my_eval --coco-dir /path/to/coco --darknet-args "-nms 0.7 -greedy_nms -max_det 300 -rect 16"
 ```
 
-### Using also PowerShell
+* `DARKNET_RECT_INFER_BATCH=k` (or `-rect_infer_batch k`): infer in batches of k (less GPU memory; 1 = image by image). `DARKNET_VALID_BATCH=k`: batched inference for the stock (non-rect) protocol.
+* `DARKNET_VALID_TIME=1`: per-stage times (pre-processing, inference, post-processing, total); `DARKNET_VALID_PIPELINE=0`: run the stages one after another (post-processing otherwise overlaps the next batch).
+* `DARKNET_TF32=0`: exact FP32 (no TF32 tensor cores) in the FP32 build.
 
-Install: `Cmake`, `CUDA`, `cuDNN` [How to install dependencies](#requirements)
+## TensorRT
 
-Install powershell for your OS (Linux or MacOS) ([guide here](https://docs.microsoft.com/en-us/powershell/scripting/install/installing-powershell)).
+`darknet trt build` builds a TensorRT engine from a darknet `.cfg` + `.weights` with the TensorRT C++ API (`src/xv_trt.cpp`). The network is built up to the detection layers; the detection layers, decoding, NMS and the COCO JSON are still done by darknet, so TensorRT and darknet use the same pre- and post-processing code. The same source builds against TensorRT 10.x and 11.x.
 
-Open PowerShell type these commands
-
-```PowerShell
-git clone https://github.com/AlexeyAB/darknet --recurse-submodules
-cd darknet
-./CCM/build.ps1 -UseVCPKG -EnableOPENCV -EnableCUDA -EnableCUDNN
+```bash
+# INT8 calibration file (the cfg/models/*/<model>.amax.txt files in this repository were made this way: 512 random COCO train2017 images)
+./darknet trt calib model.cfg model.weights calib_list.txt model.amax.txt -n 512
+# engines: -precision fp32 | tf32 | fp16 | int8, -maxbatch N (default 32; use 8 for 1280 models)
+./darknet trt build model.cfg model.weights model.fp16.engine -precision fp16
+./darknet trt build model.cfg model.weights model.int8.engine -precision int8 -calib model.amax.txt
+# inference / evaluation: the usual darknet command + -trt <engine>
+./darknet detector test cfg/coco.data model.cfg model.weights data/dog.jpg -trt model.fp16.engine
+./darknet detector valid cfg/coco.data model.cfg model.weights -trt model.fp16.engine <the model's evaluation arguments>
 ```
 
-- remove options like `-EnableCUDA` or `-EnableCUDNN` if you are not interested into
-- remove option `-UseVCPKG` if you plan to manually provide OpenCV library to darknet or if you do not want to enable OpenCV integration
-- add option `-EnableOPENCV_CUDA` if you want to build OpenCV with CUDA support - very slow to build! (requires `-UseVCPKG`)
+| Precision | |
+|---|---|
+| FP32 / TF32 | strongly typed FP32 network; TF32 enables `BuilderFlag::kTF32` (TF32 tensor cores for convolutions / GEMM) |
+| FP16 | FP16 activations; attention logits / softmax and the q / k projections stay FP32 (no overflow), constants clamped to ±65504 |
+| INT8 | explicit Q / DQ: CNN convolutions INT8 (per-channel weights, per-tensor activations from the calibration file); attention / token layers, prediction convolutions and per-channel 1x1 convolutions FP16. TensorRT 10: tactics timed at the max batch, implicit INT8 (dynamic ranges) when the explicit graph has no implementation |
 
-If you open the `build.ps1` script at the beginning you will find all available switches.
+The builder retries automatically when TensorRT has no implementation for a graph (strided convolutions as stride 1 + slice, smaller max batch, weakly typed network on TensorRT 10). Workspace limit 16 GB (`XV_TRT_WS_GB`). **The engines in the release are built for SM120 GPUs (RTX PRO 6000 Blackwell, RTX 50xx) with TensorRT 10.16 / 11.4**; a TensorRT engine only runs on the GPU architecture and TensorRT version it was built with, so rebuild it for other GPUs. The engine files have a small darknet header and are loaded with `-trt`. Results of all 215 models x 2 versions x 4 precisions x batch 1 / 8: [`docs/XVER_TRT_RESULTS.md`](docs/XVER_TRT_RESULTS.md).
 
-### How to compile on Linux (using `make`)
+## Speed
 
-Just do `make` in the darknet directory. (You can try to compile and run it on Google Colab in cloud [link](https://colab.research.google.com/drive/12QusaaRj_lUwCGDvQNfICpa7kA7_a2dE) (press «Open in Playground» button at the top-left corner) and watch the video [link](https://www.youtube.com/watch?v=mKAEGSxwOAY) )
-Before make, you can set such options in the `Makefile`: [link](https://github.com/AlexeyAB/darknet/blob/9c1b9a2cf6363546c152251be578a21f3c3caec6/Makefile#L1)
+Median over the models, ms per image, RTX PRO 6000 Blackwell, sequential stages (pipeline off, first 500 val2017 images); per model: [`docs/XVER_SPEED.md`](docs/XVER_SPEED.md), all numbers: [`docs/xver_matrix.csv`](docs/xver_matrix.csv).
 
-- `GPU=1` to build with CUDA to accelerate by using GPU (CUDA should be in `/usr/local/cuda`)
-- `CUDNN=1` to build with cuDNN v5-v7 to accelerate training by using GPU (cuDNN should be in `/usr/local/cudnn`)
-- `CUDNN_HALF=1` to build for Tensor Cores (on Titan V / Tesla V100 / DGX-2 and later) speedup Detection 3x, Training 2x
-- `OPENCV=1` to build with OpenCV 4.x/3.x/2.4.x - allows to detect on video files and video streams from network cameras or web-cams
-- `DEBUG=1` to build debug version of Yolo
-- `OPENMP=1` to build with OpenMP support to accelerate Yolo by using multi-core CPU
-- `LIBSO=1` to build a library `darknet.so` and binary runnable file `uselib` that uses this library. Or you can try to run so `LD_LIBRARY_PATH=./:$LD_LIBRARY_PATH ./uselib test.mp4` How to use this SO-library from your own code - you can look at C++ example: https://github.com/AlexeyAB/darknet/blob/master/src/yolo_console_dll.cpp
-    or use in such a way: `LD_LIBRARY_PATH=./:$LD_LIBRARY_PATH ./uselib data/coco.names cfg/yolov4.cfg yolov4.weights test.mp4`
-- `ZED_CAMERA=1` to build a library with ZED-3D-camera support (should be ZED SDK installed), then run
-    `LD_LIBRARY_PATH=./:$LD_LIBRARY_PATH ./uselib data/coco.names cfg/yolov4.cfg yolov4.weights zed_camera`
-- You also need to specify for which graphics card the code is generated. This is done by setting `ARCH=`. If you use a newer version than CUDA 11 you further need to edit line 20 from Makefile and remove `-gencode arch=compute_30,code=sm_30 \` as Kepler GPU support was dropped in CUDA 11. You can also drop the general `ARCH=` and just uncomment `ARCH=` for your graphics card.
+| Configuration | batch 1 inference | batch 1 total | batch 8 inference | batch 8 total |
+|---|---|---|---|---|
+| darknet FP32 | 17.46 | 43.63 | 5.95 | 15.95 |
+| darknet FP16 | 10.80 | 31.67 | 3.80 | 11.94 |
+| TensorRT 10 FP32 | 6.90 | 28.99 | 3.98 | 13.83 |
+| TensorRT 10 FP16 | 4.23 | 23.35 | 2.13 | 11.70 |
+| TensorRT 10 INT8 | 5.19 | 25.32 | 2.07 | 12.11 |
+| TensorRT 11 FP16 | 4.17 | 25.34 | 2.09 | 11.74 |
+| TensorRT 11 INT8 | 4.42 | 25.06 | 2.12 | 11.72 |
 
-### How to compile on Windows (using `CMake`)
+Total = pre-processing (image decode, resize / letterbox) + inference + post-processing (decode, NMS / top-k, COCO JSON). With 300 detections per image for the AP protocol, post-processing is a large part of the total; at batch 8 the boxes of the batch are decoded in parallel threads.
 
-Requires:
+## Flash attention backends
 
-- MSVC: https://visualstudio.microsoft.com/thank-you-downloading-visual-studio/?sku=Community
-- CMake GUI: `Windows win64-x64 Installer`https://cmake.org/download/
-- Download Darknet zip-archive with the latest commit and uncompress it: [master.zip](https://github.com/AlexeyAB/darknet/archive/master.zip)
+`[attention]` has three GPU backends; the first forward times every layer (and token count) and picks the fastest: `fa2` (own FA2-class FP16 mma.sync m16n8k16 kernel, head_dim 16 - 128, SM80+), `cudnn` (cuDNN fused SDPA via cudnn-frontend, the default on SM90 / SM100), `generic` (FP32, any GPU). `DARKNET_ATTN_BACKEND=fa2|cudnn|generic` forces one, `DARKNET_ATTN_VERBOSE=1` prints the choices. Whole-model FP16 speed-up of the automatic choice over `generic`: ViT models (EdgeCrafter, large DEIMv2) 1.4 - 1.8x, RF-DETR 1.1 - 1.4x, families with little attention (RT-DETR, D-FINE, YOLO12 / 13) within about 10 %.
 
-In Windows:
+## How to convert official PyTorch / Paddle models
 
-- Start (button) -> All programs -> CMake -> CMake (gui) ->
+The converted models of the release were made with the tools in `tools_xver/` (they need the official repository of the model and PyTorch / PaddlePaddle):
 
-- [look at image](https://habrastorage.org/webt/pz/s1/uu/pzs1uu4heb7vflfcjqn-lxy-aqu.jpeg) In CMake: Enter input path to the darknet Source, and output path to the Binaries -> Configure (button) -> Optional platform for generator: `x64`  -> Finish -> Generate -> Open Project ->
+| Family | Converter |
+|---|---|
+| ultralytics (YOLOv3u / v5u / v8 / v9u / v10u / 11 / 12 / 26) and forks (YOLOv10 THU, YOLOv12, YOLOv13, YOLO-Master), YOLOv9 / GELAN official (`--loader v5`) | `ultra2darknet.py <repo> yolo11n.pt out.cfg out.weights` |
+| YOLOv5 v7.0, ultralytics/yolov3, Scaled-YOLOv4 | `v52darknet.py` |
+| YOLOv6 (meituan) | `yolov62darknet.py --shrink N` |
+| YOLOv7 (official) | `tools_upgrade/yolov7_pt2darknet.py --form deploy` |
+| RT-DETR v1 / v2, D-FINE, DEIM, DEIMv2, RT-DETRv4, EdgeCrafter | `rtdetr2darknet.py --config <yml>` |
+| RT-DETR (ultralytics) | `ultrartdetr2darknet.py` |
+| RT-DETRv3 (PaddleDetection `.pdparams`) | `rtv32darknet.py --config <v1 PyTorch yml>` |
+| RF-DETR | `rfdetr2darknet.py --variant RFDETRNano` |
 
-- in MS Visual Studio: Select: x64 and Release -> Build -> Build solution
+**Security note**: the converters (and the YOLOv7 / YOLOv9 tools in `tools_upgrade/`) load the official PyTorch checkpoints with `torch.load(weights_only=False)` because these checkpoints contain pickled model objects; unpickling can run arbitrary code, so only convert checkpoints from sources you trust. The same holds for TensorRT engines: only load engine files you built yourself or downloaded from this release (verify them with `SHA256SUMS.txt`).
 
-- find the executable file `darknet.exe` in the output path to the binaries you specified
+`tools_xver/models.py` lists every model (weights URL, converter arguments, evaluation protocol); `tools_xver/verify.py <model>` runs download -> conversion -> layer-by-layer comparison -> official AP -> darknet AP, and `verify.py <model> --stages trt` builds and evaluates the TensorRT engines. Details: [`docs/XVER_GUIDE.md`](docs/XVER_GUIDE.md).
 
-![x64 and Release](https://habrastorage.org/webt/ay/ty/f-/aytyf-8bufe7q-16yoecommlwys.jpeg)
+## YOLOv7 training
 
-### How to compile on Windows (using `vcpkg`)
+**1. Data.** The official YOLOv7 COCO layout (`images/`, `labels/`):
 
-This is the recommended approach to build Darknet on Windows.
-
-1. Install Visual Studio 2017 or 2019. In case you need to download it, please go here: [Visual Studio Community](http://visualstudio.com). Remember to install English language pack, this is mandatory for vcpkg!
-
-2. Install CUDA enabling VS Integration during installation.
-
-3. Open Powershell (Start -> All programs -> Windows Powershell) and type these commands:
-
-```PowerShell
-Set-ExecutionPolicy unrestricted -Scope CurrentUser -Force
-git clone https://github.com/AlexeyAB/darknet --recurse-submodules
-cd darknet
-.\CCM\build.ps1 -UseVCPKG -EnableOPENCV -EnableCUDA -EnableCUDNN
+```bash
+# train / val lists filtered like the official loader (broken images, duplicate or out-of-range labels removed)
+python tools_upgrade/yolov7_make_lists.py <yolov7 repo> /path/to/coco      # -> train2017_darknet.txt, val2017_darknet.txt
 ```
 
-(add option `-EnableOPENCV_CUDA` if you want to build OpenCV with CUDA support - very slow to build! - or remove options like `-EnableCUDA` or `-EnableCUDNN` if you are not interested in them). If you open the `build.ps1` script at the beginning you will find all available switches.
+`coco.data`:
+
+```
+classes=80
+train=/path/to/coco/train2017_darknet.txt
+valid=/path/to/coco/val2017_darknet.txt
+names=data/coco.names
+backup=backup/yolov7
+eval=coco
+```
+
+**2. Training cfg and initial weights.** The cfgs used for the release models are in `cfg/yolov7_official/train/` (tiny, yolov7, yolov7x, w6). Other models or custom yaml files:
+
+```bash
+# official yaml -> darknet train-form cfg + the official random initialization
+python tools_upgrade/yolov7_pt2darknet.py <yolov7 repo> <yolov7 repo>/cfg/training/yolov7.yaml yolov7_train.cfg yolov7_init.weights
+# training options from the official hyp (optimizer, warmup, augmentation, epochs)
+python tools_upgrade/yolov7_make_train_cfg.py yolov7_train.cfg yolov7.cfg --hyp <yolov7 repo>/data/hyp.scratch.p5.yaml --batch 32 --size 640 --epochs 300 --mixed-precision
+```
+
+hyp: `hyp.scratch.tiny.yaml` (tiny), `hyp.scratch.p5.yaml` (P5), `hyp.scratch.p6.yaml` with `--size 1280` (P6).
+
+**3. Training.** `batch` in the cfg is the batch **per GPU** (official total batch 128):
+
+```bash
+# 4 GPUs, DDP + SyncBN ([net] sync_bn=1), 32 per GPU
+CUDA_VISIBLE_DEVICES=0,1,2,3 ./darknet detector train coco.data yolov7.cfg yolov7_init.weights -gpus 0,1,2,3 -dont_show
+# resume (the optimizer state is in <name>_last.weights.v7state)
+CUDA_VISIBLE_DEVICES=0,1,2,3 ./darknet detector train coco.data yolov7.cfg backup/yolov7/yolov7_last.weights -gpus 0,1,2,3 -dont_show
+```
+
+Outputs in `backup`: `<name>_last.weights` + `.v7state` (resume), `<name>_best.weights` (EMA with the best fitness 0.1 mAP@.5 + 0.9 mAP@.5:.95), `<name>_results.txt` (per-epoch lr, loss, P, R, mAP), `<name>_ema_final.weights`.
+
+**4. Deploy form.**
+
+```bash
+# train form (RepConv branches, IDetect implicit, aux head) -> deploy form (official reparameterization)
+python tools_upgrade/yolov7_reparam.py yolov7.cfg backup/yolov7/yolov7_best.weights yolov7_deploy.cfg yolov7_deploy.weights
+./darknet detector valid coco.data yolov7_deploy.cfg yolov7_deploy.weights -nms 0.65 -greedy_nms -max_det 300 -rect 32
+```
+
+## YOLOv9 training
+
+The official YOLOv9 repository and PyTorch generate the cfg and initial weights; data and `coco.data` as for YOLOv7.
+
+```bash
+python tools_upgrade/yolov9_pt2darknet.py <yolov9 repo> <yolov9 repo>/models/detect/yolov9-c.yaml yolov9-c_train.cfg yolov9-c_init.weights
+python tools_upgrade/yolov7_make_train_cfg.py yolov9-c_train.cfg yolov9-c.cfg --style yolov9 --hyp <yolov9 repo>/data/hyps/hyp.scratch-high.yaml --batch 32 --epochs 500 --mixed-precision
+CUDA_VISIBLE_DEVICES=0,1,2,3 ./darknet detector train coco.data yolov9-c.cfg yolov9-c_init.weights -gpus 0,1,2,3 -dont_show
+# evaluation (official val.py protocol)
+./darknet detector valid coco.data yolov9-c.cfg yolov9-c_best.weights -nms 0.7 -greedy_nms -max_det 300 -rect 32
+# deploy form: darknet -> official PyTorch -> deploy (PGI auxiliary branch removed)
+python tools_upgrade/yolov9_darknet2pt.py <yolov9 repo> <yolov9 repo>/models/detect/yolov9-c.yaml yolov9-c_train.cfg yolov9-c_best.weights yolov9-c_best.pt --data coco.yaml
+python tools_upgrade/yolov9_pt2darknet.py <yolov9 repo> yolov9-c_best.pt yolov9-c_deploy.cfg yolov9-c_deploy.weights --form deploy
+```
+
+The cfgs of the release models: `cfg/yolov9_official/train/` (gelan-c 2 GPUs x 64, yolov9-c 4 GPUs x 32).
 
 ## How to train with multi-GPU
 
@@ -825,16 +980,31 @@ public:
 };
 ```
 
+## Known limitations
+
+* **TensorRT**: P7 (yolov4-p7, 1536 input) is not supported (no TensorRT 10 / 11 implementation of its 1280-channel stride-2 convolutions); yolov6n6 INT8 is about 3 AP lower (RepVGG is unfriendly to post-training quantization). Engines are tied to the GPU architecture and the TensorRT version.
+* yolov4-p7 native inference at batch 8 needs more than 97 GB of GPU memory (batch 1 works).
+* YOLOv14 is not included (no official COCO weights); RT-DETRv3-R101, RF-DETR XLarge / 2XLarge have no public weights or another license.
+* yolov9-c trained with this repository: 52.63 AP (deploy form; 52.64 in train form) vs. 52.99 for the official weights. The official `val_dual.py` gives 52.63 on our weights, so the evaluation matches; the difference comes from the single training run.
+* The converted weights keep the license of the original repositories (AGPL-3.0, GPL-3.0, Apache-2.0, ...); this repository only converts the format.
+
 ## Citation
 
 ```
-@misc{bochkovskiy2020yolov4,
-      title={YOLOv4: Optimal Speed and Accuracy of Object Detection}, 
-      author={Alexey Bochkovskiy and Chien-Yao Wang and Hong-Yuan Mark Liao},
-      year={2020},
-      eprint={2004.10934},
-      archivePrefix={arXiv},
-      primaryClass={cs.CV}
+@inproceedings{wang2024yolov9,
+  title={{YOLOv9}: Learning What You Want to Learn Using Programmable Gradient Information},
+  author={Wang, Chien-Yao and Yeh, I-Hau and Liao, Hong-Yuan Mark},
+  booktitle={Proceedings of the European Conference on Computer Vision (ECCV)},
+  year={2024}
+}
+```
+
+```
+@inproceedings{wang2023yolov7,
+  title={{YOLOv7}: Trainable bag-of-freebies sets new state-of-the-art for real-time object detectors},
+  author={Wang, Chien-Yao and Bochkovskiy, Alexey and Liao, Hong-Yuan Mark},
+  booktitle={Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  year={2023}
 }
 ```
 
@@ -846,5 +1016,16 @@ public:
     month     = {June},
     year      = {2021},
     pages     = {13029-13038}
+}
+```
+
+```
+@misc{bochkovskiy2020yolov4,
+      title={YOLOv4: Optimal Speed and Accuracy of Object Detection},
+      author={Alexey Bochkovskiy and Chien-Yao Wang and Hong-Yuan Mark Liao},
+      year={2020},
+      eprint={2004.10934},
+      archivePrefix={arXiv},
+      primaryClass={cs.CV}
 }
 ```

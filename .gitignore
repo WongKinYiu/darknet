@@ -70,3 +70,12 @@ uselib_track
 darknet
 kmeansiou
 vcpkg/
+
+# the generic "cfg/" rule above also matches the model configs and the test-suite configs
+!/tests/cfg/
+!/cfg/
+/verify_runs/
+verify_work/
+counters_per_class.txt
+anchors.txt
+build_xver/

@@ -1,5 +1,6 @@
 #ifndef BLAS_H
 #define BLAS_H
+#include <stddef.h>
 #include <stdlib.h>
 #include "darknet.h"
 
@@ -40,6 +41,7 @@ void backward_shortcut_multilayer_cpu(int size, int src_outputs, int batch, int 
 void mean_cpu(float *x, int batch, int filters, int spatial, float *mean);
 void variance_cpu(float *x, float *mean, int batch, int filters, int spatial, float *variance);
 void normalize_cpu(float *x, float *mean, float *variance, int batch, int filters, int spatial);
+void normalize_cpu_eps(float *x, float *mean, float *variance, int batch, int filters, int spatial, float eps);
 
 void add_bias(float *output, float *biases, int batch, int n, int size);
 void scale_bias(float *output, float *scales, int batch, int n, int size);
@@ -51,13 +53,29 @@ void normalize_delta_cpu(float *x, float *mean, float *variance, float *mean_del
 void smooth_l1_cpu(int n, float *pred, float *truth, float *delta, float *error);
 void l2_cpu(int n, float *pred, float *truth, float *delta, float *error);
 void weighted_sum_cpu(float *a, float *b, float *s, int num, float *c);
+void weighted_delta_cpu(float *a, float *b, float *s, float *da, float *db, float *ds, int n, float *dc);
+void mult_add_into_cpu(int N, float *X, float *Y, float *Z);
+void add_3_arrays_activate_cpu(float *a1, float *a2, float *a3, size_t size, ACTIVATION a, float *dst);
+void sum_of_mults_cpu(float *a1, float *a2, float *b1, float *b2, size_t size, float *dst);
+void activate_and_mult_cpu(float *a1, float *a2, size_t size, ACTIVATION a, float *dst);
 
 void softmax(float *input, int n, float temp, float *output, int stride);
 void upsample_cpu(float *in, int w, int h, int c, int batch, int stride, int forward, float scale, float *out);
 void softmax_cpu(float *input, int n, int batch, int batch_offset, int groups, int group_offset, int stride, float temp, float *output);
 void softmax_x_ent_cpu(int n, float *pred, float *truth, float *delta, float *error);
 void constrain_cpu(int size, float ALPHA, float *X);
+void coord_conv_cpu(float *dst, int size, int w, int h, int chan, int b, int type);
 void fix_nan_and_inf_cpu(float *input, size_t size);
+void reset_nan_and_inf_cpu(float *input, size_t size);
+void gradient_centralization_cpu(int w, int h, int c, int f, float *in);
+void adam_update_cpu(float *w, float *d, float *m, float *v, float B1, float B2, float eps, float decay, float rate, int n, int batch, int t);
+void stretch_weights_cpu(const float *src_weight_gpu, float *weight_deform_gpu, int nweights, int n, int size, float scale, int reverse);
+void sway_and_flip_weights_cpu(const float *src_weight_gpu, float *weight_deform_gpu, int nweights, int n, int size, int angle, int reverse);
+void rotate_weights_cpu(const float *src_weight_gpu, float *weight_deform_gpu, int nweights, int n, int size, int reverse);
+void stretch_sway_flip_weights_cpu(const float *src_weight_gpu, float *weight_deform_gpu, int nweights, int n, int size, int angle, int reverse);
+void reduce_and_expand_array_cpu(const float *src_gpu, float *dst_gpu, int size, int groups);
+void expand_array_cpu(const float *src_gpu, float *dst_gpu, int size, int groups);
+void mult_inverse_array_cpu(const float *src_gpu, float *dst_gpu, int size, float eps, float divider, float clip, float abs_add);
 
 
 int check_sim(size_t i, size_t j, contrastive_params *contrast_p, int contrast_p_size);
@@ -99,7 +117,10 @@ void gradient_centralization_gpu(int w, int h, int c, int f, float *in);
 void mean_gpu(float *x, int batch, int filters, int spatial, float *mean);
 void variance_gpu(float *x, float *mean, int batch, int filters, int spatial, float *variance);
 void normalize_gpu(float *x, float *mean, float *variance, int batch, int filters, int spatial);
+void normalize_gpu_eps(float *x, float *mean, float *variance, int batch, int filters, int spatial, float eps);
 
+void bn_backward_cudnn_like_gpu(float *delta, float *x_norm, float *scales, float *variance,
+    float *tmp_sum_dy, float *tmp_sum_dy_xhat, int batch, int filters, int spatial, float eps);
 void normalize_delta_gpu(float *x, float *mean, float *variance, float *mean_delta, float *variance_delta, int batch, int filters, int spatial, float *delta);
 
 void fast_mean_delta_gpu(float *delta, float *variance, int batch, int filters, int spatial, float *mean_delta);
@@ -129,6 +150,7 @@ void l2_gpu(int n, float *pred, float *truth, float *delta, float *error);
 void weighted_delta_gpu(float *a, float *b, float *s, float *da, float *db, float *ds, int num, float *dc);
 void weighted_sum_gpu(float *a, float *b, float *s, int num, float *c);
 void mult_add_into_gpu(int num, float *a, float *b, float *c);
+void check_nonfinite_ongpu(const float *x, size_t n, int *flag_gpu);   /* mixed precision */
 
 void reorg_ongpu(float *x, int w, int h, int c, int batch, int stride, int forward, float *out);
 
@@ -151,6 +173,12 @@ void add_3_arrays_activate(float *a1, float *a2, float *a3, size_t size, ACTIVAT
 void sum_of_mults(float *a1, float *a2, float *b1, float *b2, size_t size, float *dst);
 void activate_and_mult(float *a1, float *a2, size_t size, ACTIVATION a, float *dst);
 
+/* [scale_channels] op=add: out = in + c[plane]; backward: from_delta += delta, c_delta[plane] += sum(delta) */
+/* dst[b*dstride + k] (+)= src[b*sstride + k], k < n, b < batch (one launch) */
+void yolo_xy_scale_gpu(float *x, int batch, int n, int no, int hw, float scale, float add);
+void strided_batch_copy_gpu(long long n, int batch, const float *src, long long sstride, float *dst, long long dstride, int axpy);
+void add_channels_gpu(float *in_w_h_c, int size, int channel_size, float *add_c, float *out);
+void backward_add_channels_gpu(float *delta, int size, int channel_size, float *from_delta, float *c_delta);
 void scale_channels_gpu(float *in_w_h_c, int size, int channel_size, int batch_size, int scale_wh, float *scales_c, float *out);
 void backward_scale_channels_gpu(float *in_w_h_c_delta, int size, int channel_size, int batch_size, int scale_wh,
     float *in_scales_c, float *out_from_delta,

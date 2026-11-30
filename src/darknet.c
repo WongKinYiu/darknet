@@ -1,3 +1,4 @@
+#include "xv_trt.h"
 #include "darknet.h"
 #include <time.h>
 #include <stdlib.h>
@@ -484,6 +485,22 @@ int main(int argc, char **argv)
         run_voxel(argc, argv);
     } else if (0 == strcmp(argv[1], "super")){
         run_super(argc, argv);
+    } else if (0 == strcmp(argv[1], "trt")) {   /* darknet trt build <cfg> <weights> <engine> [-precision fp32|tf32|fp16|int8] [-maxbatch N] [-calib f] */
+#ifdef XV_TRT
+        if (argc >= 7 && !strcmp(argv[2], "calib")) {   /* darknet trt calib <cfg> <weights> <image list> <amax.txt> [-n 256] */
+            xv_trt_calib(argv[3], argv[4], argv[5], argv[6], find_int_arg(argc, argv, "-n", 256));
+            return 0;
+        }
+        if (argc < 6 || strcmp(argv[2], "build")) { fprintf(stderr, "usage: %s trt build <cfg> <weights> <engine> [-precision fp16] [-maxbatch 32] [-calib amax.txt] [-verbose]\n"
+                                                                    "       %s trt calib <cfg> <weights> <image list> <amax.txt> [-n 256]\n", argv[0], argv[0]); return 0; }
+        char *prec = find_char_arg(argc, argv, "-precision", "fp16");
+        int mb = find_int_arg(argc, argv, "-maxbatch", 32);
+        char *calib = find_char_arg(argc, argv, "-calib", 0);
+        int vb = find_arg(argc, argv, "-verbose");
+        xv_trt_build(argv[3], argv[4], argv[5], prec, mb, calib, vb);
+#else
+        fprintf(stderr, "darknet was built without TensorRT (make TRT=10 or TRT=11)\n");
+#endif
     } else if (0 == strcmp(argv[1], "detector")){
         run_detector(argc, argv);
     } else if (0 == strcmp(argv[1], "detect")){

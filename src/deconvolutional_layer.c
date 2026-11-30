@@ -122,8 +122,8 @@ void resize_deconvolutional_layer(deconvolutional_layer *l, int h, int w)
     cuda_free(l->output_gpu);
 
     l->col_image_gpu = cuda_make_array(l->col_image, out_h*out_w*l->size*l->size*l->c);
-    l->delta_gpu = cuda_make_array(l->delta, l->batch*out_h*out_w*l->n);
-    l->output_gpu = cuda_make_array(l->output, l->batch*out_h*out_w*l->n);
+    l->delta_gpu = cuda_make_array(NULL, l->batch*out_h*out_w*l->n);   /* contents are recomputed - no host push */
+    l->output_gpu = cuda_make_array(NULL, l->batch*out_h*out_w*l->n);   /* contents are recomputed - no host push */
     #endif
 }
 

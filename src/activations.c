@@ -1,3 +1,4 @@
+#include "dn_float.h"
 #include "activations.h"
 
 #include <math.h>
@@ -21,6 +22,12 @@ char *get_activation_string(ACTIVATION a)
             return "selu";
         case GELU:
             return "gelu";
+        case GELU_ERF:
+            return "gelu_erf";
+        case HARD_SWISH:
+            return "hard_swish";
+        case HARD_SIGMOID:
+            return "hard_sigmoid";
         case RELIE:
             return "relie";
         case RAMP:
@@ -60,6 +67,9 @@ ACTIVATION get_activation(char *s)
     if (strcmp(s, "elu")==0) return ELU;
     if (strcmp(s, "selu") == 0) return SELU;
     if (strcmp(s, "gelu") == 0) return GELU;
+    if (strcmp(s, "gelu_erf") == 0) return GELU_ERF;
+    if (strcmp(s, "hard_swish") == 0) return HARD_SWISH;
+    if (strcmp(s, "hard_sigmoid") == 0) return HARD_SIGMOID;
     if (strcmp(s, "relie")==0) return RELIE;
     if (strcmp(s, "plse")==0) return PLSE;
     if (strcmp(s, "hardtan")==0) return HARDTAN;
@@ -85,12 +95,20 @@ float activate(float x, ACTIVATION a)
             return loggy_activate(x);
         case RELU:
             return relu_activate(x);
+        case RELU6:
+            return relu6_activate(x);
         case ELU:
             return elu_activate(x);
         case SELU:
             return selu_activate(x);
         case GELU:
             return gelu_activate(x);
+        case GELU_ERF:
+            return gelu_erf_activate(x);
+        case HARD_SWISH:
+            return hard_swish_activate(x);
+        case HARD_SIGMOID:
+            return hard_sigmoid_activate(x);
         case RELIE:
             return relie_activate(x);
         case RAMP:
@@ -108,6 +126,8 @@ float activate(float x, ACTIVATION a)
             return hardtan_activate(x);
         case LHTAN:
             return lhtan_activate(x);
+        default:   /* SWISH/MISH/HARD_MISH/NORM_CHAN* use the array versions */
+            break;
     }
     return 0;
 }
@@ -247,61 +267,27 @@ void activate_array_normalize_channels_softmax(float *x, const int n, int batch,
 
 void gradient_array_normalize_channels_softmax(float *x, const int n, int batch, int channels, int wh_step, float *delta)
 {
-    int size = n / channels;
-
+    /* same element-wise formula as gradient_array_normalize_channels_softmax_kernel (GPU is
+       the reference): delta *= x*(1-x), NaN/Inf -> 0. */
     int i;
+    (void)batch; (void)channels; (void)wh_step;
     #pragma omp parallel for
-    for (i = 0; i < size; ++i) {
-        int wh_i = i % wh_step;
-        int b = i / wh_step;
-
-        if (i < size) {
-            float grad = 0;
-            int k;
-            for (k = 0; k < channels; ++k) {
-                const int index = wh_i + k * wh_step + b*wh_step*channels;
-                float out = x[index];
-                float d = delta[index];
-                grad += out*d;
-            }
-            for (k = 0; k < channels; ++k) {
-                const int index = wh_i + k * wh_step + b*wh_step*channels;
-                float d = delta[index];
-                d = d * grad;
-                delta[index] = d;
-            }
-        }
+    for (i = 0; i < n; ++i) {
+        float d = delta[i] * (x[i] * (1 - x[i]));
+        if (dn_isnan(d) || dn_isinf(d)) d = 0;
+        delta[i] = d;
     }
 }
 
 void gradient_array_normalize_channels(float *x, const int n, int batch, int channels, int wh_step, float *delta)
 {
-    int size = n / channels;
-
+    /* same element-wise formula as gradient_array_normalize_channels_kernel (GPU is the
+       reference): where x > 0, delta *= x. */
     int i;
+    (void)batch; (void)channels; (void)wh_step;
     #pragma omp parallel for
-    for (i = 0; i < size; ++i) {
-        int wh_i = i % wh_step;
-        int b = i / wh_step;
-
-        if (i < size) {
-            float grad = 0;
-            int k;
-            for (k = 0; k < channels; ++k) {
-                const int index = wh_i + k * wh_step + b*wh_step*channels;
-                float out = x[index];
-                float d = delta[index];
-                grad += out*d;
-            }
-            for (k = 0; k < channels; ++k) {
-                const int index = wh_i + k * wh_step + b*wh_step*channels;
-                if (x[index] > 0) {
-                    float d = delta[index];
-                    d = d * grad;
-                    delta[index] = d;
-                }
-            }
-        }
+    for (i = 0; i < n; ++i) {
+        if (x[i] > 0) delta[i] = delta[i] * x[i];
     }
 }
 
@@ -330,11 +316,18 @@ float gradient(float x, ACTIVATION a)
             return selu_gradient(x);
         case GELU:
             return gelu_gradient(x);
+        case GELU_ERF:
+            return gelu_erf_gradient(x);
+        case HARD_SWISH:
+            return hard_swish_gradient(x);
+        case HARD_SIGMOID:
+            return hard_sigmoid_gradient(x);
         case RELIE:
             return relie_gradient(x);
         case RAMP:
             return ramp_gradient(x);
-        case REVLEAKY:
+        case REVLEAKY:                   /* match GPU (gradient_array_revleaky_kernel divides) */
+            return 1.f / leaky_gradient(x);
         case LEAKY:
             return leaky_gradient(x);
         case TANH:
@@ -347,6 +340,8 @@ float gradient(float x, ACTIVATION a)
             return hardtan_gradient(x);
         case LHTAN:
             return lhtan_gradient(x);
+        default:   /* SWISH/MISH/HARD_MISH/NORM_CHAN* use the array versions */
+            break;
     }
     return 0;
 }
@@ -354,6 +349,11 @@ float gradient(float x, ACTIVATION a)
 void gradient_array(const float *x, const int n, const ACTIVATION a, float *delta)
 {
     int i;
+    if (a == REVLEAKY) {    /* same arithmetic as the GPU kernel (delta /= leaky_gradient) */
+        #pragma omp parallel for
+        for (i = 0; i < n; ++i) delta[i] /= leaky_gradient(x[i]);
+        return;
+    }
     #pragma omp parallel for
     for(i = 0; i < n; ++i){
         delta[i] *= gradient(x[i], a);

@@ -108,7 +108,7 @@ __global__ void col2im_gpu_kernel_ext(const int n, const float* data_col,
                 }
             }
         }
-        data_im[index] = val;
+        data_im[index] += val;   /* accumulate (cuDNN beta = 1 semantics) */
     }
 }
 
@@ -126,8 +126,9 @@ void col2im_gpu_ext(const float* data_col, const int channels,
     // To avoid involving atomic operations, we will launch one kernel per
     // bottom dimension, and then in the kernel add up the top dimensions.
     // NOLINT_NEXT_LINE(whitespace/operators)
+    /* launch on darknet's (non-blocking) stream, not the legacy default stream */
     col2im_gpu_kernel_ext<<<CAFFE_GET_BLOCKS(num_kernels),
-        CAFFE_CUDA_NUM_THREADS >>>(
+        CAFFE_CUDA_NUM_THREADS, 0, get_cuda_stream() >>>(
             num_kernels, data_col, height, width, channels, kernel_h, kernel_w,
             pad_h, pad_w, stride_h, stride_w, dilation_h, dilation_w,
             height_col, width_col, data_im);

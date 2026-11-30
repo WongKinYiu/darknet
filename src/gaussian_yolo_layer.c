@@ -4,6 +4,7 @@
 // arxiv.org: https://arxiv.org/abs/1904.04620v2
 // source code: https://github.com/jwchoi384/Gaussian_YOLOv3
 
+#include "dn_float.h"
 #include "gaussian_yolo_layer.h"
 #include "activations.h"
 #include "blas.h"
@@ -67,14 +68,14 @@ layer make_gaussian_yolo_layer(int batch, int w, int h, int n, int total, int *m
 
 
     free(l.output);
-    if (cudaSuccess == cudaHostAlloc(&l.output, batch*l.outputs * sizeof(float), cudaHostRegisterMapped)) l.output_pinned = 1;
+    if (cudaSuccess == cudaHostAlloc((void **)&l.output, batch*l.outputs * sizeof(float), cudaHostRegisterMapped)) l.output_pinned = 1;
     else {
         cudaGetLastError(); // reset CUDA-error
         l.output = (float*)calloc(batch * l.outputs, sizeof(float));
     }
 
     free(l.delta);
-    if (cudaSuccess == cudaHostAlloc(&l.delta, batch*l.outputs * sizeof(float), cudaHostRegisterMapped)) l.delta_pinned = 1;
+    if (cudaSuccess == cudaHostAlloc((void **)&l.delta, batch*l.outputs * sizeof(float), cudaHostRegisterMapped)) l.delta_pinned = 1;
     else {
         cudaGetLastError(); // reset CUDA-error
         l.delta = (float*)calloc(batch * l.outputs, sizeof(float));
@@ -106,7 +107,7 @@ void resize_gaussian_yolo_layer(layer *l, int w, int h)
 
     if (l->output_pinned) {
         CHECK_CUDA(cudaFreeHost(l->output));
-        if (cudaSuccess != cudaHostAlloc(&l->output, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
+        if (cudaSuccess != cudaHostAlloc((void **)&l->output, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
             cudaGetLastError(); // reset CUDA-error
             l->output = (float*)calloc(l->batch * l->outputs, sizeof(float));
             l->output_pinned = 0;
@@ -115,7 +116,7 @@ void resize_gaussian_yolo_layer(layer *l, int w, int h)
 
     if (l->delta_pinned) {
         CHECK_CUDA(cudaFreeHost(l->delta));
-        if (cudaSuccess != cudaHostAlloc(&l->delta, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
+        if (cudaSuccess != cudaHostAlloc((void **)&l->delta, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
             cudaGetLastError(); // reset CUDA-error
             l->delta = (float*)calloc(l->batch * l->outputs, sizeof(float));
             l->delta_pinned = 0;
@@ -126,8 +127,8 @@ void resize_gaussian_yolo_layer(layer *l, int w, int h)
     cuda_free(l->delta_gpu);
     cuda_free(l->output_gpu);
 
-    l->delta_gpu =     cuda_make_array(l->delta, l->batch*l->outputs);
-    l->output_gpu =    cuda_make_array(l->output, l->batch*l->outputs);
+    l->delta_gpu =     cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
+    l->output_gpu =    cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
 #endif
 }
 
@@ -156,7 +157,7 @@ box get_gaussian_yolo_box(float *x, float *biases, int n, int index, int i, int 
 
 static inline float fix_nan_inf(float val)
 {
-    if (isnan(val) || isinf(val)) val = 0;
+    if (dn_isnan(val) || dn_isinf(val)) val = 0;
     return val;
 }
 
@@ -414,7 +415,11 @@ void forward_gaussian_yolo_layer(const layer l, network_state state)
     int i,j,b,t,n;
     memcpy(l.output, state.input, l.outputs*l.batch*sizeof(float));
 
-#ifndef GPU
+    int done_on_gpu = 0;   /* run-time, not compile-time (GPU build with -gpu -1) */
+#ifdef GPU
+    done_on_gpu = (gpu_index >= 0);
+#endif
+    if (!done_on_gpu) {
     for (b = 0; b < l.batch; ++b){
         for(n = 0; n < l.n; ++n){
             // x : mu, sigma
@@ -436,7 +441,8 @@ void forward_gaussian_yolo_layer(const layer l, network_state state)
             activate_array(l.output + index, (1+l.classes)*l.w*l.h, LOGISTIC);
         }
     }
-#endif
+    }
+
 
     memset(l.delta, 0, l.outputs * l.batch * sizeof(float));
     if (!state.train) return;
@@ -698,7 +704,8 @@ void forward_gaussian_yolo_layer(const layer l, network_state state)
 
 void backward_gaussian_yolo_layer(const layer l, network_state state)
 {
-   axpy_cpu(l.batch*l.inputs, 1, l.delta, 1, state.delta, 1);
+   /* same scaling as backward_gaussian_yolo_layer_gpu */
+   axpy_cpu(l.batch*l.inputs, dn_loss_scale(&state.net) * l.delta_normalizer, l.delta, 1, state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
 }
 
 void correct_gaussian_yolo_boxes(detection *dets, int n, int w, int h, int netw, int neth, int relative, int letter)
@@ -891,6 +898,6 @@ void forward_gaussian_yolo_layer_gpu(const layer l, network_state state)
 
 void backward_gaussian_yolo_layer_gpu(const layer l, network_state state)
 {
-    axpy_ongpu(l.batch*l.inputs, l.delta_normalizer, l.delta_gpu, 1, state.delta, 1);
+    axpy_ongpu(l.batch*l.inputs, dn_loss_scale(&state.net) * l.delta_normalizer, l.delta_gpu, 1, state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
 }
 #endif

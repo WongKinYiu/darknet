@@ -398,11 +398,9 @@ int fill_truth_detection(const char *path, int num_boxes, int truth_size, float 
         // not detect small objects
         //if ((w < 0.001F || h < 0.001F)) continue;
         // if truth (box for object) is smaller than 1x1 pix
-        char buff[256];
         if (id >= classes) {
             printf("\n Wrong annotation: class_id = %d. But class_id should be [from 0 to %d], file: %s \n", id, (classes-1), labelpath);
-            sprintf(buff, "echo %s \"Wrong annotation: class_id = %d. But class_id should be [from 0 to %d]\" >> bad_label.list", labelpath, id, (classes-1));
-            system(buff);
+            dn_bad_label("%s Wrong annotation: class_id = %d. But class_id should be [from 0 to %d]\n", labelpath, id, (classes-1));
             ++sub;
             continue;
         }
@@ -414,28 +412,24 @@ int fill_truth_detection(const char *path, int num_boxes, int truth_size, float 
         }
         if (x == 999999 || y == 999999) {
             printf("\n Wrong annotation: x = 0, y = 0, < 0 or > 1, file: %s \n", labelpath);
-            sprintf(buff, "echo %s \"Wrong annotation: x = 0 or y = 0\" >> bad_label.list", labelpath);
-            system(buff);
+            dn_bad_label("%s Wrong annotation: x = 0 or y = 0\n", labelpath);
             ++sub;
             continue;
         }
         if (x <= 0 || x > 1 || y <= 0 || y > 1) {
             printf("\n Wrong annotation: x = %f, y = %f, file: %s \n", x, y, labelpath);
-            sprintf(buff, "echo %s \"Wrong annotation: x = %f, y = %f\" >> bad_label.list", labelpath, x, y);
-            system(buff);
+            dn_bad_label("%s Wrong annotation: x = %f, y = %f\n", labelpath, x, y);
             ++sub;
             continue;
         }
         if (w > 1) {
             printf("\n Wrong annotation: w = %f, file: %s \n", w, labelpath);
-            sprintf(buff, "echo %s \"Wrong annotation: w = %f\" >> bad_label.list", labelpath, w);
-            system(buff);
+            dn_bad_label("%s Wrong annotation: w = %f\n", labelpath, w);
             w = 1;
         }
         if (h > 1) {
             printf("\n Wrong annotation: h = %f, file: %s \n", h, labelpath);
-            sprintf(buff, "echo %s \"Wrong annotation: h = %f\" >> bad_label.list", labelpath, h);
-            system(buff);
+            dn_bad_label("%s Wrong annotation: h = %f\n", labelpath, h);
             h = 1;
         }
         if (x == 0) x += lowest_w;
@@ -1074,6 +1068,7 @@ data load_data_detection(int n, char **paths, int m, int w, int h, int c, int bo
     d.X.cols = h*w*c;
 
     float r1 = 0, r2 = 0, r3 = 0, r4 = 0, r_scale = 0;
+    (void)r_scale;   /* -Wunused */
     float resize_r1 = 0, resize_r2 = 0;
     float dhue = 0, dsat = 0, dexp = 0, flip = 0, blur = 0;
     int augmentation_calculated = 0, gaussian_noise = 0;
@@ -1286,7 +1281,7 @@ data load_data_detection(int n, char **paths, int m, int w, int h, int c, int bo
                 const int bot_shift = min_val_cmp(h - cut_y[i], max_val_cmp(0, (-pbot*h / oh)));
 
 
-                int k, x, y;
+                int k, y;
                 for (k = 0; k < c; ++k) {
                     for (y = 0; y < h; ++y) {
                         int j = y*w + k*w*h;
@@ -1397,6 +1392,7 @@ data load_data_detection(int n, char **paths, int m, int w, int h, int c, int bo
     d.X.cols = h*w*c;
 
     float r1 = 0, r2 = 0, r3 = 0, r4 = 0, r_scale;
+    (void)r_scale;   /* -Wunused */
     float resize_r1 = 0, resize_r2 = 0;
     float dhue = 0, dsat = 0, dexp = 0, flip = 0;
     int augmentation_calculated = 0;
@@ -1581,6 +1577,9 @@ void *load_thread(void *ptr)
         *a.d = load_data_writing(a.paths, a.n, a.m, a.w, a.h, a.out_w, a.out_h);
     } else if (a.type == REGION_DATA){
         *a.d = load_data_region(a.n, a.paths, a.m, a.w, a.h, a.num_boxes, a.classes, a.jitter, a.hue, a.saturation, a.exposure);
+    } else if (a.type == YOLOV7_DATA){
+        if (a.v7_shared) load_data_yolov7_shared(a.v7_shared, a.paths, a.m, a.w, a.h, a.num_boxes, a.truth_size, a.classes, a.v7);
+        else *a.d = load_data_yolov7(a.n, a.paths, a.m, a.w, a.h, a.num_boxes, a.truth_size, a.classes, a.v7);
     } else if (a.type == DETECTION_DATA){
         *a.d = load_data_detection(a.n, a.paths, a.m, a.w, a.h, a.c, a.num_boxes, a.truth_size, a.classes, a.flip, a.gaussian_noise, a.blur, a.mixup, a.jitter, a.resize,
             a.hue, a.saturation, a.exposure, a.mini_batch, a.track, a.augment_speed, a.letter_box, a.mosaic_bound, a.contrastive, a.contrastive_jit_flip, a.contrastive_color, a.show_imgs);
@@ -1667,6 +1666,11 @@ void *load_threads(void *ptr)
         }
     }
 
+    /* YOLOv7 samples differ a lot in cost (mosaic4 / mosaic9, mixup, paste_in: 4 to 20+ images), so
+       a fixed share per thread waits for the slowest thread; instead every thread takes the next sample of one shared
+       batch (same samples, only the thread that computes each one changes) */
+    void *v7s = (args.type == YOLOV7_DATA) ? v7_shared_batch_new(total, args.w, args.h, args.num_boxes, args.truth_size) : NULL;
+    args.v7_shared = v7s;
     for (i = 0; i < args.threads; ++i) {
         args.d = buffers + i;
         args.n = (i + 1) * total / args.threads - i * total / args.threads;
@@ -1693,6 +1697,11 @@ void *load_threads(void *ptr)
     }
     */
 
+    if (v7s) {
+        *out = v7_shared_batch_take(v7s);
+        free(buffers);
+        return 0;
+    }
     *out = concat_datas(buffers, args.threads);
     out->shallow = 0;
     for(i = 0; i < args.threads; ++i){
@@ -2102,6 +2111,7 @@ void get_random_batch(data d, int n, float *X, float *y)
 void get_next_batch(data d, int n, int offset, float *X, float *y)
 {
     int j;
+    #pragma omp parallel for if (n >= 8 && (size_t)d.X.cols >= 65536)   /* rows of large inputs in parallel */
     for(j = 0; j < n; ++j){
         int index = offset + j;
         memcpy(X+j*d.X.cols, d.X.vals[index], d.X.cols*sizeof(float));

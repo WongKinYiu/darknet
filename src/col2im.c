@@ -62,7 +62,9 @@ void col2im_cpu_ext(const float* data_col, const int channels,
     const int dilation_h, const int dilation_w,
     float* data_im)
 {
-    caffe_set(height * width * channels, 0.0F, data_im);
+    /* accumulate into data_im (like cudnnConvolutionBackwardData with beta = 1).
+       Zeroing data_im first would discard gradients already accumulated into the
+       input layer's delta by other consumers (shortcut / route / scale_channels ...). */
     const int output_h = (height + 2 * pad_h -
         (dilation_h * (kernel_h - 1) + 1)) / stride_h + 1;
     const int output_w = (width + 2 * pad_w -

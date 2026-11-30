@@ -9,6 +9,7 @@
 extern "C" {
 #endif
 layer make_activation_layer(int batch, int inputs, ACTIVATION activation);
+void resize_activation_layer(layer *l, int w, int h);
 
 void forward_activation_layer(layer l, network_state state);
 void backward_activation_layer(layer l, network_state state);

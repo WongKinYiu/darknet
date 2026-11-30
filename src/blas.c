@@ -1,3 +1,4 @@
+#include "dn_float.h"
 #include "blas.h"
 #include "utils.h"
 
@@ -69,154 +70,127 @@ void weighted_delta_cpu(float *a, float *b, float *s, float *da, float *db, floa
     }
 }
 
-static float relu(float src) {
+static inline float relu(float src) {
     if (src > 0) return src;
     return 0;
 }
 
+/* CPU shortcut mirrors shortcut_multilayer_kernel / backward_shortcut_multilayer_kernel
+   exactly (GPU is the reference): relu-normalisation uses lrelu (clamped at 0.001), the weight
+   gradient is delta*x*grad with grad = w (relu) or w*(1-w) (softmax), NaN/Inf contributions are
+   dropped. Accumulation into weight_updates is serial (deterministic). */
+static float lrelu_shortcut(float src) {
+    const float eps = 0.001;
+    if (src > eps) return src;
+    return eps;
+}
+
+static void shortcut_norm_sums(const float *weights, int n, int src_i, int step, int layer_step,
+    WEIGHTS_NORMALIZATION_T weights_normalization, float *sum, float *max_val)
+{
+    int i;
+    *sum = 1; *max_val = -FLT_MAX;
+    if (weights && weights_normalization) {
+        if (weights_normalization == SOFTMAX_NORMALIZATION) {
+            for (i = 0; i < (n + 1); ++i) {
+                const float w = weights[src_i / step + i*layer_step];
+                if (*max_val < w) *max_val = w;
+            }
+        }
+        *sum = 0.0001f;
+        for (i = 0; i < (n + 1); ++i) {
+            const float w = weights[src_i / step + i*layer_step];
+            if (weights_normalization == RELU_NORMALIZATION) *sum += lrelu_shortcut(w);
+            else if (weights_normalization == SOFTMAX_NORMALIZATION) *sum += expf(w - *max_val);
+        }
+    }
+}
+
+static float shortcut_norm_w(float w, WEIGHTS_NORMALIZATION_T weights_normalization, float sum, float max_val)
+{
+    if (weights_normalization == RELU_NORMALIZATION) return lrelu_shortcut(w) / sum;
+    if (weights_normalization == SOFTMAX_NORMALIZATION) return expf(w - max_val) / sum;
+    return w;
+}
+
 void shortcut_multilayer_cpu(int size, int src_outputs, int batch, int n, int *outputs_of_layers, float **layers_output, float *out, float *in, float *weights, int nweights, WEIGHTS_NORMALIZATION_T weights_normalization)
 {
-    // nweights - l.n or l.n*l.c or (l.n*l.c*l.h*l.w)
     const int layer_step = nweights / (n + 1);    // 1 or l.c or (l.c * l.h * l.w)
     int step = 0;
     if (nweights > 0) step = src_outputs / layer_step; // (l.c * l.h * l.w) or (l.w*l.h) or 1
-
     int id;
+    (void)batch;
     #pragma omp parallel for
     for (id = 0; id < size; ++id) {
-
-        int src_id = id;
-        const int src_i = src_id % src_outputs;
-        src_id /= src_outputs;
-        int src_b = src_id;
-
-        float sum = 1, max_val = -FLT_MAX;
+        const int src_i = id % src_outputs;
+        const int src_b = id / src_outputs;
+        float sum, max_val, out_val;
         int i;
-        if (weights && weights_normalization) {
-            if (weights_normalization == SOFTMAX_NORMALIZATION) {
-                for (i = 0; i < (n + 1); ++i) {
-                    const int weights_index = src_i / step + i*layer_step;  // [0 or c or (c, h ,w)]
-                    float w = weights[weights_index];
-                    if (max_val < w) max_val = w;
-                }
-            }
-            const float eps = 0.0001;
-            sum = eps;
-            for (i = 0; i < (n + 1); ++i) {
-                const int weights_index = src_i / step + i*layer_step;  // [0 or c or (c, h ,w)]
-                const float w = weights[weights_index];
-                if (weights_normalization == RELU_NORMALIZATION) sum += relu(w);
-                else if (weights_normalization == SOFTMAX_NORMALIZATION) sum += expf(w - max_val);
-            }
-        }
-
-        if (weights) {
-            float w = weights[src_i / step];
-            if (weights_normalization == RELU_NORMALIZATION) w = relu(w) / sum;
-            else if (weights_normalization == SOFTMAX_NORMALIZATION) w = expf(w - max_val) / sum;
-
-            out[id] = in[id] * w; // [0 or c or (c, h ,w)]
-        }
-        else out[id] = in[id];
-
-        // layers
+        shortcut_norm_sums(weights, n, src_i, step, layer_step, weights_normalization, &sum, &max_val);
+        if (weights) out_val = in[id] * shortcut_norm_w(weights[src_i / step], weights_normalization, sum, max_val);
+        else out_val = in[id];
         for (i = 0; i < n; ++i) {
-            int add_outputs = outputs_of_layers[i];
+            const int add_outputs = outputs_of_layers[i];
             if (src_i < add_outputs) {
-                int add_index = add_outputs*src_b + src_i;
-                int out_index = id;
-
-                float *add = layers_output[i];
-
+                const int add_index = add_outputs*src_b + src_i;
+                const float *add = layers_output[i];
                 if (weights) {
-                    const int weights_index = src_i / step + (i + 1)*layer_step;  // [0 or c or (c, h ,w)]
-                    float w = weights[weights_index];
-                    if (weights_normalization == RELU_NORMALIZATION) w = relu(w) / sum;
-                    else if (weights_normalization == SOFTMAX_NORMALIZATION) w = expf(w - max_val) / sum;
-
-                    out[out_index] += add[add_index] * w; // [0 or c or (c, h ,w)]
+                    const int weights_index = src_i / step + (i + 1)*layer_step;
+                    out_val += add[add_index] * shortcut_norm_w(weights[weights_index], weights_normalization, sum, max_val);
                 }
-                else out[out_index] += add[add_index];
+                else out_val += add[add_index];
             }
         }
+        out[id] = out_val;
     }
 }
 
 void backward_shortcut_multilayer_cpu(int size, int src_outputs, int batch, int n, int *outputs_of_layers,
     float **layers_delta, float *delta_out, float *delta_in, float *weights, float *weight_updates, int nweights, float *in, float **layers_output, WEIGHTS_NORMALIZATION_T weights_normalization)
 {
-    // nweights - l.n or l.n*l.c or (l.n*l.c*l.h*l.w)
     const int layer_step = nweights / (n + 1);    // 1 or l.c or (l.c * l.h * l.w)
     int step = 0;
     if (nweights > 0) step = src_outputs / layer_step; // (l.c * l.h * l.w) or (l.w*l.h) or 1
-
     int id;
-    #pragma omp parallel for
+    (void)batch;
+    /* weighted case runs serially (weight_updates is a reduction target) */
+    #pragma omp parallel for if(!weights)
     for (id = 0; id < size; ++id) {
-        int src_id = id;
-        int src_i = src_id % src_outputs;
-        src_id /= src_outputs;
-        int src_b = src_id;
-
-        float grad = 1, sum = 1, max_val = -FLT_MAX;;
+        const int src_i = id % src_outputs;
+        const int src_b = id / src_outputs;
+        float sum, max_val;
         int i;
-        if (weights && weights_normalization) {
-            if (weights_normalization == SOFTMAX_NORMALIZATION) {
-                for (i = 0; i < (n + 1); ++i) {
-                    const int weights_index = src_i / step + i*layer_step;  // [0 or c or (c, h ,w)]
-                    float w = weights[weights_index];
-                    if (max_val < w) max_val = w;
-                }
-            }
-            const float eps = 0.0001;
-            sum = eps;
-            for (i = 0; i < (n + 1); ++i) {
-                const int weights_index = src_i / step + i*layer_step;  // [0 or c or (c, h ,w)]
-                const float w = weights[weights_index];
-                if (weights_normalization == RELU_NORMALIZATION) sum += relu(w);
-                else if (weights_normalization == SOFTMAX_NORMALIZATION) sum += expf(w - max_val);
-            }
-
-            /*
-            grad = 0;
-            for (i = 0; i < (n + 1); ++i) {
-                const int weights_index = src_i / step + i*layer_step;  // [0 or c or (c, h ,w)]
-                const float delta_w = delta_in[id] * in[id];
-                const float w = weights[weights_index];
-                if (weights_normalization == RELU_NORMALIZATION) grad += delta_w * relu(w) / sum;
-                else if (weights_normalization == SOFTMAX_NORMALIZATION) grad += delta_w * expf(w - max_val) / sum;
-            }
-            */
-        }
-
+        shortcut_norm_sums(weights, n, src_i, step, layer_step, weights_normalization, &sum, &max_val);
         if (weights) {
-            float w = weights[src_i / step];
-            if (weights_normalization == RELU_NORMALIZATION) w = relu(w) / sum;
-            else if (weights_normalization == SOFTMAX_NORMALIZATION) w = expf(w - max_val) / sum;
-
-            delta_out[id] += delta_in[id] * w; // [0 or c or (c, h ,w)]
-            weight_updates[src_i / step] += delta_in[id] * in[id] * grad;
+            const float w = shortcut_norm_w(weights[src_i / step], weights_normalization, sum, max_val);
+            float grad = 1;
+            if (weights_normalization == RELU_NORMALIZATION) grad = w;
+            else if (weights_normalization == SOFTMAX_NORMALIZATION) grad = w*(1 - w);
+            delta_out[id] += delta_in[id] * w;
+            {
+                const float wu = delta_in[id] * in[id] * grad;
+                if (!dn_isnan(wu) && !dn_isinf(wu)) weight_updates[src_i / step] += wu;
+            }
         }
         else delta_out[id] += delta_in[id];
 
-        // layers
         for (i = 0; i < n; ++i) {
-            int add_outputs = outputs_of_layers[i];
+            const int add_outputs = outputs_of_layers[i];
             if (src_i < add_outputs) {
-                int add_index = add_outputs*src_b + src_i;
-                int out_index = id;
-
+                const int add_index = add_outputs*src_b + src_i;
                 float *layer_delta = layers_delta[i];
                 if (weights) {
-                    float *add = layers_output[i];
-
-                    const int weights_index = src_i / step + (i + 1)*layer_step;  // [0 or c or (c, h ,w)]
-                    float w = weights[weights_index];
-                    if (weights_normalization == RELU_NORMALIZATION) w = relu(w) / sum;
-                    else if (weights_normalization == SOFTMAX_NORMALIZATION) w = expf(w - max_val) / sum;
-
-                    layer_delta[add_index] += delta_in[id] * w; // [0 or c or (c, h ,w)]
-                    weight_updates[weights_index] += delta_in[id] * add[add_index] * grad;
+                    const float *add = layers_output[i];
+                    const int weights_index = src_i / step + (i + 1)*layer_step;
+                    const float w = shortcut_norm_w(weights[weights_index], weights_normalization, sum, max_val);
+                    float grad = 1;
+                    if (weights_normalization == RELU_NORMALIZATION) grad = w;
+                    else if (weights_normalization == SOFTMAX_NORMALIZATION) grad = w*(1 - w);
+                    layer_delta[add_index] += delta_in[id] * w;
+                    {
+                        const float wu = delta_in[id] * add[add_index] * grad;
+                        if (!dn_isnan(wu) && !dn_isinf(wu)) weight_updates[weights_index] += wu;
+                    }
                 }
                 else layer_delta[add_index] += delta_in[id];
             }
@@ -284,12 +258,17 @@ void variance_cpu(float *x, float *mean, int batch, int filters, int spatial, fl
 
 void normalize_cpu(float *x, float *mean, float *variance, int batch, int filters, int spatial)
 {
+    normalize_cpu_eps(x, mean, variance, batch, filters, spatial, .00001f);
+}
+
+void normalize_cpu_eps(float *x, float *mean, float *variance, int batch, int filters, int spatial, float eps)
+{
     int b, f, i;
     for(b = 0; b < batch; ++b){
         for(f = 0; f < filters; ++f){
             for(i = 0; i < spatial; ++i){
                 int index = b*filters*spatial + f*spatial + i;
-                x[index] = (x[index] - mean[f])/(sqrt(variance[f] + .00001f));
+                x[index] = (x[index] - mean[f])/(sqrt(variance[f] + eps));
             }
         }
     }
@@ -503,16 +482,6 @@ void constrain_cpu(int size, float ALPHA, float *X)
     int i;
     for (i = 0; i < size; ++i) {
         X[i] = fminf(ALPHA, fmaxf(-ALPHA, X[i]));
-    }
-}
-
-void fix_nan_and_inf_cpu(float *input, size_t size)
-{
-    int i;
-    for (i = 0; i < size; ++i) {
-        float val = input[i];
-        if (isnan(val) || isinf(val))
-            input[i] = 1.0f / i;  // pseudo random value
     }
 }
 
@@ -885,5 +854,119 @@ void grad_contrastive_loss_negative(size_t i, int *labels, size_t num_of_samples
                 }
             }
         }
+    }
+}
+
+/* CPU coordconv (same semantics as coord_conv_kernel) */
+void coord_conv_cpu(float *dst, int size, int w, int h, int chan, int b, int type)
+{
+    int index;
+    (void)b;
+    for (index = 0; index < size; ++index) {
+        int i = index;
+        const int x = i % w;
+        i = i / w;
+        const int y = i % h;
+        i = i / h;
+        const int c = i % chan;
+        if (type == 0) {
+            const float x_val = (2.0f * x) / w - 1.0f;
+            const float y_val = (2.0f * y) / h - 1.0f;
+            if (c == 0) dst[index] = x_val;
+            else if (c == 1) dst[index] = y_val;
+            else if (c == 2) dst[index] = sqrtf(x_val*x_val + y_val*y_val);
+        }
+        else if (type == 1) {
+            if (c >= 0 && c <= 2) dst[index] = 0;
+        }
+    }
+}
+
+/* ---- CPU versions of GPU update helpers (identical semantics) ---- */
+void fix_nan_and_inf_cpu(float *input, size_t size)
+{
+    size_t i;
+    for (i = 0; i < size; ++i) {
+        const float val = input[i];
+        if (dn_isnan(val) || dn_isinf(val)) input[i] = 1.0f / (fabsf((float)i) + 1);  /* same pseudo random value */
+    }
+}
+
+void reset_nan_and_inf_cpu(float *input, size_t size)
+{
+    size_t i;
+    for (i = 0; i < size; ++i) if (dn_isnan(input[i]) || dn_isinf(input[i])) input[i] = 0;
+}
+
+/* gradient_centralization_gpu: only applied when c*h*w is a multiple of 32 (warp size) */
+void gradient_centralization_cpu(int w, int h, int c, int f, float *in)
+{
+    const int f_size = c * h * w;
+    int k, i;
+    if (f_size % 32 != 0) return;
+    for (k = 0; k < f; ++k) {
+        float mean = 0;
+        for (i = 0; i < f_size; ++i) mean += in[k*f_size + i];
+        mean = mean / f_size;
+        for (i = 0; i < f_size; ++i) in[k*f_size + i] -= mean;
+    }
+}
+
+void adam_update_cpu(float *w, float *d, float *m, float *v, float B1, float B2, float eps, float decay, float rate, int n, int batch, int t)
+{
+    int i;
+    scal_cpu(n, B1, m, 1);
+    scal_cpu(n, B2, v, 1);
+    axpy_cpu(n, -decay*batch, w, 1, d, 1);
+    axpy_cpu(n, (1 - B1), d, 1, m, 1);
+    mul_cpu(n, d, 1, d, 1);
+    axpy_cpu(n, (1 - B2), d, 1, v, 1);
+    for (i = 0; i < n; ++i) {
+        const float mhat = m[i] / (1.f - powf(B1, t));
+        const float vhat = v[i] / (1.f - powf(B2, t));
+        w[i] = w[i] + rate * mhat / (sqrtf(vhat) + eps);
+    }
+    fill_cpu(n, 0, d, 1);
+}
+
+/* CPU versions of the conv_lstm helper kernels in blas_kernels.cu (identical arithmetic) */
+void add_3_arrays_activate_cpu(float *a1, float *a2, float *a3, size_t size, ACTIVATION a, float *dst)
+{
+    long i;
+    if (!(a == LOGISTIC || a == TANH || a == LEAKY || a == LINEAR)) {
+        error("Error: add_3_arrays_activate_cpu() supports only LOGISTIC, TANH, LEAKY and LINEAR", DARKNET_LOC);
+    }
+    #pragma omp parallel for
+    for (i = 0; i < (long)size; ++i) {
+        float val = 0;
+        if (a1) val += a1[i];
+        if (a2) val += a2[i];
+        if (a3) val += a3[i];
+        if (a == LOGISTIC) val = 1.f / (1.f + expf(-val));
+        else if (a == TANH) val = (2 / (1 + expf(-2 * val)) - 1);
+        else if (a == LEAKY) val = (val < 0) ? val*0.1f : val;
+        dst[i] = val;
+    }
+}
+
+void sum_of_mults_cpu(float *a1, float *a2, float *b1, float *b2, size_t size, float *dst)
+{
+    long i;
+    #pragma omp parallel for
+    for (i = 0; i < (long)size; ++i) dst[i] = a1[i] * a2[i] + b1[i] * b2[i];
+}
+
+void activate_and_mult_cpu(float *a1, float *a2, size_t size, ACTIVATION a, float *dst)
+{
+    long i;
+    if (!(a == TANH || a == LEAKY || a == LINEAR)) {
+        error("Error: activate_and_mult_cpu() supports only TANH, LEAKY and LINEAR", DARKNET_LOC);
+    }
+    #pragma omp parallel for
+    for (i = 0; i < (long)size; ++i) {
+        float val = a1[i];
+        if (a == TANH) val = (2 / (1 + expf(-2 * val)) - 1);
+        else if (a == LEAKY) val = (val < 0) ? val*0.1f : val;
+        dst[i] = val * a2[i];
     }
 }

@@ -3,6 +3,9 @@
 #include <cublas_v2.h>
 
 #include "convolutional_layer.h"
+#include "conv_wgen.h"
+#include "infer_opt.h"
+#include "ddp.h"
 #include "batchnorm_layer.h"
 #include "gemm.h"
 #include "blas.h"
@@ -150,6 +153,18 @@ void cuda_convert_f16_to_f32(float* input_f16, size_t size, float *output_f32) {
     CHECK_CUDA(cudaPeekAtLastError());
 }
 
+/* accumulate an fp16 result into an fp32 buffer */
+__global__ void cuda_add_f16_to_f32_kernel(const half* input_f16, size_t size, float *output_f32)
+{
+    int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < size) output_f32[idx] += __half2float(input_f16[idx]);
+}
+
+void cuda_add_f16_to_f32(float* input_f16, size_t size, float *output_f32) {
+    cuda_add_f16_to_f32_kernel <<< get_number_of_blocks(size, BLOCK), BLOCK, 0, get_cuda_stream() >>> ((half *)input_f16, size, output_f32);
+    CHECK_CUDA(cudaPeekAtLastError());
+}
+
 half *cuda_make_f16_from_f32_array(float *src, size_t n)
 {
     half *dst16;
@@ -175,6 +190,10 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
         wait_stream(l.wait_stream_id);
     }
 
+    int fused = 0;   /* the epilogue (bias + activation) was applied by dn_fused_bias_act_gpu */
+    /* re-parameterised kernel (src/conv_wgen.c): regenerated every training forward, once otherwise */
+    if (l.wgen) conv_wgen_generate_gpu(&l, state.train);
+
     //fill_ongpu(l.outputs*l.batch, 0, l.output_gpu, 1);
     if(l.binary){
         binarize_weights_gpu(l.weights_gpu, l.n, (l.c / l.groups)*l.size*l.size, l.binary_weights_gpu);
@@ -182,13 +201,16 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
     }
 
     if(l.xnor){
-        if (!l.align_bit_weights_gpu || state.train) {
+        /* the bit-packed path computes only the first image of the batch (i = 0, state.input),
+           so use it for batch 1 only; otherwise fall back to the float binarized path (weights re-binarized). */
+        const int use_bit = DN_XNOR_BITPACK && l.align_bit_weights_gpu && !state.train && l.c >= 32 && l.stride_x == l.stride_y && l.batch == 1;
+        if (!l.align_bit_weights_gpu || state.train || !use_bit) {
             //binarize_weights_gpu(l.weights_gpu, l.n, (l.c / l.groups)*l.size*l.size, l.binary_weights_gpu);
 
             fast_binarize_weights_gpu(l.weights_gpu, l.n, (l.c / l.groups)*l.size*l.size, l.binary_weights_gpu, l.mean_arr_gpu);
         }
 
-        if (l.align_bit_weights_gpu && !state.train && l.c >= 32 && l.stride_x == l.stride_y)
+        if (use_bit)
         {
             //return;
             //cudaError_t status = cudaSuccess;
@@ -400,6 +422,7 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
             */
 
             //add_bias_gpu(l.output_gpu, l.biases_gpu, l.batch, l.n, l.out_w*l.out_h);
+            dn_prof_begin();
             if (l.activation == SWISH) activate_array_swish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.output_gpu);
             else if (l.activation == MISH) activate_array_mish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.output_gpu);
             else if (l.activation == HARD_MISH) activate_array_hard_mish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.output_gpu);
@@ -407,6 +430,7 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
             else if (l.activation == NORM_CHAN_SOFTMAX) activate_array_normalize_channels_softmax_ongpu(l.output_gpu, l.outputs*l.batch, l.batch, l.out_c, l.out_w*l.out_h, l.output_gpu, 0);
             else if (l.activation == NORM_CHAN_SOFTMAX_MAXVAL) activate_array_normalize_channels_softmax_ongpu(l.output_gpu, l.outputs*l.batch, l.batch, l.out_c, l.out_w*l.out_h, l.output_gpu, 1);
             else if (l.activation != LINEAR && l.activation != LEAKY) activate_array_ongpu(l.output_gpu, l.outputs*l.batch, l.activation);
+            dn_prof_end("fw activation");
             //if(l.activation != LINEAR && l.activation != LEAKY) activate_array_ongpu(l.output_gpu, l.outputs*l.batch, l.activation);
             //if (l.binary || l.xnor) swap_binary(&l);
             //cudaDeviceSynchronize();
@@ -429,8 +453,13 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
 //#ifdef CUDNN_HALF
     //if (state.use_mixed_precision) {
     int iteration_num = get_current_iteration(state.net); // (*state.net.seen) / (state.net.batch*state.net.subdivisions);
-    if (state.index != 0 && state.net.cudnn_half && !l.xnor && (!state.train || (iteration_num > 3 * state.net.burn_in) && state.net.loss_scale != 1) &&
-        (l.c / l.groups) % 8 == 0 && l.n % 8 == 0 && l.groups <= 1 && l.size > 1)
+    /* DARKNET_FP16_CONV=all - at inference every groups-1 conv takes the FP16 path (src/infer_kernels.cu) */
+    const int fp16_conv = (state.index != 0 && state.net.cudnn_half && !l.xnor && (!state.train || (iteration_num >= state.net.mixed_precision_start) && state.net.loss_scale != 1) &&
+        (l.c / l.groups) % 8 == 0 && l.n % 8 == 0 && l.groups <= 1 && l.size > 1) ||
+        (!state.train && state.net.cudnn_half && !l.xnor && l.groups <= 1 && dn_infer_fp16_all());
+    /* DARKNET_FUSED_EPILOGUE=1 - convert + bias + activation in one kernel (inference, BN fused into the conv) */
+    const int fuse_ep = !state.train && !l.batch_normalize && dn_fused_act_supported(l.activation) && dn_infer_fused_epilogue();
+    if (fp16_conv)
     {
         //printf("\n CUDNN_HALF!!! state.index = %d \n", state.index);
 
@@ -461,9 +490,16 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
         float *output16 = *state.net.output16_gpu;
 
         assert(input16_size > 0);
+        float *shared16 = state.train ? NULL : (float *)dn_fp16_shared_input(&state, state.input, input16_size);
+        if (shared16) input16 = shared16;   /* DARKNET_FP16_SHARE - the producer's FP16 copy */
+        else {
+        dn_prof_begin();
         cuda_convert_f32_to_f16(state.input, input16_size, input16);
+        dn_prof_end("fw16 in_convert");
+        }
 
         //fill_ongpu(output16_size / 2, 0, (float *)output16, 1);
+        dn_prof_begin();
         CHECK_CUDNN(cudnnConvolutionForward(cudnn_handle(),
             &alpha,
             l.srcTensorDesc16,
@@ -477,13 +513,23 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
             &beta,
             l.dstTensorDesc16,
             output16));
+        dn_prof_end(l.size == 1 ? "fw16 conv 1x1" : "fw16 conv kxk");
 
 
         if (l.batch_normalize)
         {
-            if (state.train && !state.net.adversarial) // Training
+            if (state.train && !state.net.adversarial && state.net.ddp && state.net.sync_bn && l.syncbn_gpu)
+            {   /* SyncBN over all ranks - FP16 input, x kept in FP16, FP32 statistics and output */
+                dn_prof_begin();
+                syncbn_forward_gpu(&l, &state.net, output16, 1);
+                dn_prof_end("fw16 syncbn");
+            }
+            else if (state.train && !state.net.adversarial) // Training
             {
+                dn_prof_begin();
                 simple_copy_ongpu(l.outputs*l.batch / 2, output16, l.x_gpu);
+                dn_prof_end("fw16 copy_x");
+                dn_prof_begin();
                 //copy_ongpu(l.outputs*l.batch / 2, output16, 1, l.x_gpu, 1);
                 //cudaMemcpyAsync(l.x_gpu, output16, l.outputs*l.batch*sizeof(half), cudaMemcpyDefault, get_cuda_stream());
                 float one = 1.0f;
@@ -501,23 +547,32 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
                     l.normTensorDesc,
                     l.scales_gpu,       // input
                     l.biases_gpu,       // input
-                    .01,
+                    dn_bn_momentum(&l),
                     l.rolling_mean_gpu,        // input/output (should be FP32)
                     l.rolling_variance_gpu,    // input/output (should be FP32)
-                    .00001,
+                    dn_bn_eps(&l),
                     l.mean_gpu,            // output (should be FP32) - optional cache to speedup cudnnBatchNormalizationBackward()
                     l.variance_gpu));    // output (should be FP32) - optional cache to speedup cudnnBatchNormalizationBackward()
+                dn_prof_end("fw16 bn");
 
+                dn_prof_begin();
                 cuda_convert_f16_to_f32(output16, output16_size, l.output_gpu);
+                dn_prof_end("fw16 out_convert");
                 //forward_batchnorm_layer_gpu(l, state);
             }
             else // Detection
             {
                 cuda_convert_f16_to_f32(output16, output16_size, l.output_gpu);
-                normalize_gpu(l.output_gpu, l.rolling_mean_gpu, l.rolling_variance_gpu, l.batch, l.out_c, l.out_h*l.out_w);
+                normalize_gpu_eps(l.output_gpu, l.rolling_mean_gpu, l.rolling_variance_gpu, l.batch, l.out_c, l.out_h*l.out_w, dn_bn_eps(&l));
                 scale_bias_gpu(l.output_gpu, l.scales_gpu, l.batch, l.out_c, l.out_h*l.out_w);
                 add_bias_gpu(l.output_gpu, l.biases_gpu, l.batch, l.out_c, l.out_w*l.out_h);
             }
+        }
+        else if (fuse_ep) {
+            const int w16 = l.out16_want && l.out16_gpu && l.out16_cap >= (size_t)l.batch * l.outputs && dn_infer_fp16_share();
+            dn_fused_bias_act_gpu(output16, 1, l.biases_gpu, l.output_gpu, l.batch, l.n, l.out_w*l.out_h, l.activation, w16 ? l.out16_gpu : NULL);
+            if (w16) state.net.layers[state.index].out16_pass = dn_fwd_pass;
+            fused = 1;
         }
         else // BIAS only
         {
@@ -538,6 +593,7 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
         if (weights_nan_inf) error();
         */
 
+        dn_prof_begin();
         CHECK_CUDNN(cudnnConvolutionForward(cudnn_handle(),
             &alpha, //&one,
             l.srcTensorDesc,
@@ -551,10 +607,19 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
             &beta,  //&one,
             l.dstTensorDesc,
             l.output_gpu));
+        dn_prof_end(l.size == 1 ? "fw32 conv 1x1" : "fw32 conv kxk");
 
         //cudaDeviceSynchronize();
         if (l.batch_normalize) {
+            dn_prof_begin();
             forward_batchnorm_layer_gpu(l, state);
+            dn_prof_end("fw32 bn");
+        }
+        else if (fuse_ep) {
+            const int w16 = l.out16_want && l.out16_gpu && l.out16_cap >= (size_t)l.batch * l.outputs && dn_infer_fp16_share();
+            dn_fused_bias_act_gpu(l.output_gpu, 0, l.biases_gpu, l.output_gpu, l.batch, l.n, l.out_w*l.out_h, l.activation, w16 ? l.out16_gpu : NULL);
+            if (w16) state.net.layers[state.index].out16_pass = dn_fwd_pass;
+            fused = 1;
         }
         else {
             add_bias_gpu(l.output_gpu, l.biases_gpu, l.batch, l.n, l.out_w*l.out_h);
@@ -609,7 +674,8 @@ void forward_convolutional_layer_gpu(convolutional_layer l, network_state state)
 //#ifndef CUDNN_HALF
 //#endif // no CUDNN_HALF
 
-    if (l.activation == SWISH) activate_array_swish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.output_gpu);
+    if (fused) {}   /* activation applied by the fused epilogue */
+    else if (l.activation == SWISH) activate_array_swish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.output_gpu);
     else if (l.activation == MISH) activate_array_mish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.output_gpu);
     else if (l.activation == HARD_MISH) activate_array_hard_mish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.output_gpu);
     else if (l.activation == NORM_CHAN) activate_array_normalize_channels_ongpu(l.output_gpu, l.outputs*l.batch, l.batch, l.out_c, l.out_w*l.out_h, l.output_gpu);
@@ -663,16 +729,18 @@ void backward_convolutional_layer_gpu(convolutional_layer l, network_state state
         simple_copy_ongpu(l.outputs*l.batch, l.input_antialiasing_gpu, l.output_gpu);
     }
 
-    if(state.net.try_fix_nan) constrain_ongpu(l.outputs*l.batch, 1, l.delta_gpu, 1);
+    if(state.net.try_fix_nan) constrain_ongpu(l.outputs*l.batch, dn_loss_scale(&state.net), l.delta_gpu, 1);   /* clip the unscaled delta (x loss_scale) */
 
+    dn_prof_begin();
     if (l.activation == SWISH) gradient_array_swish_ongpu(l.output_gpu, l.outputs*l.batch, l.activation_input_gpu, l.delta_gpu);
     else if (l.activation == MISH) gradient_array_mish_ongpu(l.outputs*l.batch, l.activation_input_gpu, l.delta_gpu);
     else if (l.activation == HARD_MISH) gradient_array_hard_mish_ongpu(l.outputs*l.batch, l.activation_input_gpu, l.delta_gpu);
     else if (l.activation == NORM_CHAN_SOFTMAX || l.activation == NORM_CHAN_SOFTMAX_MAXVAL) gradient_array_normalize_channels_softmax_ongpu(l.output_gpu, l.outputs*l.batch, l.batch, l.out_c, l.out_w*l.out_h, l.delta_gpu);
     else if (l.activation == NORM_CHAN) gradient_array_normalize_channels_ongpu(l.output_gpu, l.outputs*l.batch, l.batch, l.out_c, l.out_w*l.out_h, l.delta_gpu);
     else gradient_array_ongpu(l.output_gpu, l.outputs*l.batch, l.activation, l.delta_gpu);
+    dn_prof_end("bw activation");
 
-    if (!l.batch_normalize)
+    if (!l.batch_normalize && !l.nobias)   /* bias=0 */
         backward_bias_gpu(l.bias_updates_gpu, l.delta_gpu, l.batch, l.n, l.out_w*l.out_h);
 
 //#ifndef CUDNN_HALF
@@ -691,7 +759,7 @@ void backward_convolutional_layer_gpu(convolutional_layer l, network_state state
 
 //#ifdef CUDNN_HALF
     int iteration_num = get_current_iteration(state.net); //(*state.net.seen) / (state.net.batch*state.net.subdivisions);
-    if (state.index != 0 && state.net.cudnn_half && !l.xnor && (!state.train || (iteration_num > 3 * state.net.burn_in) && state.net.loss_scale != 1) &&
+    if (state.index != 0 && state.net.cudnn_half && !l.xnor && (!state.train || (iteration_num >= state.net.mixed_precision_start) && state.net.loss_scale != 1) &&
         (l.c / l.groups) % 8 == 0 && l.n % 8 == 0  && l.groups <= 1 && l.size > 1)
     {
         const size_t input16_size = l.batch*l.c*l.w*l.h;
@@ -716,9 +784,15 @@ void backward_convolutional_layer_gpu(convolutional_layer l, network_state state
         assert(input16_size > 0);
         assert(delta16_size > 0);
         cuda_convert_f32_to_f16(state.input, input16_size, input16);
-        cuda_convert_f32_to_f16(l.delta_gpu, delta16_size, delta16);
+        const int sync_bn = l.batch_normalize && state.train && state.net.ddp && state.net.sync_bn && l.syncbn_gpu;
+        if (sync_bn) {   /* SyncBN backward, dx written in FP16 for the conv backward */
+            dn_prof_begin();
+            syncbn_backward_gpu(&l, &state.net, 1, delta16);
+            dn_prof_end("bw16 syncbn");
+        }
+        else cuda_convert_f32_to_f16(l.delta_gpu, delta16_size, delta16);
 
-        if (l.batch_normalize) {
+        if (l.batch_normalize && !sync_bn) {
             //if (!state.train) {
             //    l.mean_gpu = l.rolling_mean_gpu;
             //    l.variance_gpu = l.rolling_variance_gpu;
@@ -741,7 +815,7 @@ void backward_convolutional_layer_gpu(convolutional_layer l, network_state state
                 l.scales_gpu,            // input (should be FP32)
                 l.scale_updates_gpu,    // output (should be FP32)
                 l.bias_updates_gpu,        // output (should be FP32)
-                .00001,
+                dn_bn_eps(&l),
                 l.mean_gpu,                // input (should be FP32)
                 l.variance_gpu));        // input (should be FP32)
 
@@ -802,7 +876,9 @@ void backward_convolutional_layer_gpu(convolutional_layer l, network_state state
                 l.dsrcTensorDesc16,
                 input16));    // state.delta);
 
-            cuda_convert_f16_to_f32(input16, input16_size, state.delta);
+            /* add, not overwrite: state.delta already holds gradients accumulated by other layers
+               (the FP32 path uses beta = 1) */
+            cuda_add_f16_to_f32(input16, input16_size, state.delta);
 
             if (l.binary || l.xnor) swap_binary(&l);
             if (l.xnor) gradient_array_ongpu(original_input, l.batch*l.c*l.h*l.w, HARDTAN, state.delta);
@@ -972,8 +1048,8 @@ void backward_convolutional_layer_gpu(convolutional_layer l, network_state state
         reset_nan_and_inf(l.weight_updates_gpu, size);
         fix_nan_and_inf(l.weights_gpu, size);
     }
-
-
+    /* kmask - the masked kernel positions do not exist (zero gradient, they stay 0) */
+    if (l.kmask) conv_kmask_apply_gpu(l.weight_updates_gpu, (size_t)l.nweights, l.size * l.size, l.kmask);
 }
 
 __global__ void calc_avg_activation_kernel(float *src, float *dst, int size, int channels, int batches)
@@ -1217,6 +1293,10 @@ void assisted_excitation_forward_gpu(convolutional_layer l, network_state state)
 
 void pull_convolutional_layer(convolutional_layer l)
 {
+    if (l.wgen) {   /* the tensors, and the kernel generated from them */
+        conv_wgen_generate_gpu(&l, 1);
+        conv_wgen_pull(&l);
+    }
     cuda_pull_array_async(l.weights_gpu, l.weights, l.nweights);
     cuda_pull_array_async(l.biases_gpu, l.biases, l.n);
     if (l.weight_updates_gpu) cuda_pull_array_async(l.weight_updates_gpu, l.weight_updates, l.nweights);

@@ -99,9 +99,19 @@ extern "C" {
     cudaStream_t switch_stream(int i);
     void wait_stream(int i);
     void reset_wait_stream_events();
+    /* DARKNET_PROF=1 stage profiler */
+    int dn_prof_enabled(void);
+    void dn_prof_begin(void);
+    void dn_prof_end(const char *name);
+    void dn_prof_report(int iterations);
+    int dn_layer_prof_enabled(void);
+    void dn_layer_prof_begin(void);
+    void dn_layer_prof_end(const layer *l);
+    void dn_layer_prof_report(int images);
 
 #ifdef CUDNN
 cudnnHandle_t cudnn_handle();
+int dn_allow_tf32(void);
 enum {cudnn_fastest, cudnn_smallest, cudnn_specify};
 
 void cudnn_check_error_extended(cudnnStatus_t status, const char * const filename, const char * const function, const int line);

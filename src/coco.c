@@ -245,7 +245,6 @@ void validate_coco_recall(char *cfgfile, char *weightfile)
     fprintf(stderr, "Learning Rate: %g, Momentum: %g, Decay: %g\n", net.learning_rate, net.momentum, net.decay);
     srand(time(0));
 
-    char *base = "results/comp4_det_test_";
     list* plist = get_paths("data/voc/test/2007_test.txt");
     char **paths = (char **)list_to_array(plist);
 
@@ -353,7 +352,7 @@ void test_coco(char *cfgfile, char *weightfile, char *filename, float thresh)
     }
     while(1){
         if(filename){
-            strncpy(input, filename, 256);
+            snprintf(input, 256, "%s", filename);   /* NUL-terminated even for long names (unlike strncpy) */
         } else {
             printf("Enter Image Path: ");
             fflush(stdout);

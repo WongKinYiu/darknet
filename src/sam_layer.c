@@ -52,8 +52,8 @@ void resize_sam_layer(layer *l, int w, int h)
 #ifdef GPU
     cuda_free(l->output_gpu);
     cuda_free(l->delta_gpu);
-    l->output_gpu = cuda_make_array(l->output, l->outputs*l->batch);
-    l->delta_gpu = cuda_make_array(l->delta, l->outputs*l->batch);
+    l->output_gpu = cuda_make_array(NULL, l->outputs*l->batch);   /* contents are recomputed - no host push */
+    l->delta_gpu = cuda_make_array(NULL, l->outputs*l->batch);   /* contents are recomputed - no host push */
 #endif
 
 }

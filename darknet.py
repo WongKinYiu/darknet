@@ -255,17 +255,31 @@ def detect_image(network, class_names, image, thresh=.5, hier_thresh=.5, nms=.45
     return sorted(predictions, key=lambda x: x[1])
 
 
-if os.name == "posix":
-    cwd = os.path.dirname(__file__)
-    lib = ct.CDLL(cwd + "/libdarknet.so", ct.RTLD_GLOBAL)
-elif os.name == "nt":
-    cwd = os.path.dirname(__file__)
-    os.environ["PATH"] = os.path.pathsep.join((cwd, os.environ["PATH"]))
-    lib = ct.CDLL("darknet.dll", winmode = 0, mode = ct.RTLD_GLOBAL)
-else:
-    lib = None  # Intellisense
-    print("Unsupported OS")
-    exit()
+def _load_library():
+    """$DARKNET_LIB, else the Makefile name (libdarknet.so / darknet.dll) or the CMake name
+    (libdark.so / dark.dll) next to this file or on the library path."""
+    cwd = os.path.dirname(os.path.abspath(__file__))
+    if os.name == "posix":
+        names = ["libdarknet.so", "libdark.so"]
+    elif os.name == "nt":
+        os.environ["PATH"] = os.path.pathsep.join((cwd, os.environ["PATH"]))
+        names = ["darknet.dll", "dark.dll"]
+    else:
+        raise OSError("Unsupported OS")
+    candidates = [os.environ["DARKNET_LIB"]] if os.environ.get("DARKNET_LIB") else []
+    candidates += [os.path.join(cwd, n) for n in names] + names
+    errors = []
+    for c in candidates:
+        try:
+            if os.name == "nt":
+                return ct.CDLL(c, winmode=0, mode=ct.RTLD_GLOBAL)
+            return ct.CDLL(c, ct.RTLD_GLOBAL)
+        except OSError as e:
+            errors.append(f"{c}: {e}")
+    raise OSError("darknet library not found; set DARKNET_LIB. Tried:\n  " + "\n  ".join(errors))
+
+
+lib = _load_library()
 
 lib.network_width.argtypes = (ct.c_void_p,)
 lib.network_width.restype = ct.c_int

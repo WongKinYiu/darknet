@@ -2,6 +2,7 @@
 #include <curand.h>
 #include <cublas_v2.h>
 #include <assert.h>
+#include <limits.h>
 #include <float.h>
 
 #include "blas.h"
@@ -221,21 +222,26 @@ extern "C" void adam_update_gpu(float *w, float *d, float *m, float *v, float B1
     CHECK_CUDA(cudaPeekAtLastError());
 }
 
-__global__ void normalize_kernel(int N, float *x, float *mean, float *variance, int batch, int filters, int spatial)
+__global__ void normalize_kernel(int N, float *x, float *mean, float *variance, int batch, int filters, int spatial, float eps)
 {
     const int index = blockIdx.x*blockDim.x + threadIdx.x;
     if (index >= N) return;
     int f = (index / spatial) % filters;
 
-    x[index] = (x[index] - mean[f]) / (sqrtf(variance[f] + .00001f));
+    x[index] = (x[index] - mean[f]) / (sqrtf(variance[f] + eps));
 }
 
 extern "C" void normalize_gpu(float *x, float *mean, float *variance, int batch, int filters, int spatial)
 {
+    normalize_gpu_eps(x, mean, variance, batch, filters, spatial, .00001f);
+}
+
+extern "C" void normalize_gpu_eps(float *x, float *mean, float *variance, int batch, int filters, int spatial, float eps)
+{
     const int current_size = batch * filters * spatial;
     const int num_blocks = get_number_of_blocks(current_size, BLOCK);
 
-    normalize_kernel <<<num_blocks, BLOCK, 0, get_cuda_stream() >>>(current_size, x, mean, variance, batch, filters, spatial);
+    normalize_kernel <<<num_blocks, BLOCK, 0, get_cuda_stream() >>>(current_size, x, mean, variance, batch, filters, spatial, eps);
     CHECK_CUDA(cudaPeekAtLastError());
 }
 
@@ -246,6 +252,53 @@ __global__ void normalize_delta_kernel(int N, float *x, float *mean, float *vari
     int f = (index/spatial)%filters;
 
     delta[index] = delta[index] * 1.F/(sqrtf(variance[f]) + .000001f) + variance_delta[f] * 2. * (x[index] - mean[f]) / (spatial * batch) + mean_delta[f]/(spatial*batch);
+}
+
+/* cuDNN-equivalent batch-norm backward for builds without cuDNN.
+   dx = scale*invstd/N * (N*dy - sum(dy) - xhat*sum(dy*xhat)), eps = 1e-5 (as cudnnBatchNormalizationBackward) */
+__global__ void bn_backward_reduce_kernel(const float *dy, const float *xhat, int batch, int filters, int spatial,
+    float *sum_dy, float *sum_dy_xhat)
+{
+    __shared__ float s1[BLOCK];
+    __shared__ float s2[BLOCK];
+    const int f = blockIdx.x;
+    const int n = batch * spatial;
+    float a = 0, b = 0;
+    for (int j = threadIdx.x; j < n; j += blockDim.x) {
+        const int bi = j / spatial, si = j % spatial;
+        const int index = si + spatial*(f + filters*bi);
+        a += dy[index];
+        b += dy[index] * xhat[index];
+    }
+    s1[threadIdx.x] = a; s2[threadIdx.x] = b;
+    __syncthreads();
+    for (int st = blockDim.x / 2; st > 0; st >>= 1) {
+        if (threadIdx.x < st) { s1[threadIdx.x] += s1[threadIdx.x + st]; s2[threadIdx.x] += s2[threadIdx.x + st]; }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) { sum_dy[f] = s1[0]; sum_dy_xhat[f] = s2[0]; }
+}
+
+__global__ void bn_backward_dx_kernel(int size, float *dy, const float *xhat, const float *scales, const float *variance,
+    const float *sum_dy, const float *sum_dy_xhat, int batch, int filters, int spatial, float eps)
+{
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= size) return;
+    const int f = (index / spatial) % filters;
+    const float N = (float)(batch * spatial);
+    const float k = scales[f] * rsqrtf(variance[f] + eps) / N;
+    dy[index] = k * (N * dy[index] - sum_dy[f] - xhat[index] * sum_dy_xhat[f]);
+}
+
+extern "C" void bn_backward_cudnn_like_gpu(float *delta, float *x_norm, float *scales, float *variance,
+    float *tmp_sum_dy, float *tmp_sum_dy_xhat, int batch, int filters, int spatial, float eps)
+{
+    bn_backward_reduce_kernel <<<filters, BLOCK, 0, get_cuda_stream() >>>(delta, x_norm, batch, filters, spatial, tmp_sum_dy, tmp_sum_dy_xhat);
+    CHECK_CUDA(cudaPeekAtLastError());
+    const int size = batch * filters * spatial;
+    bn_backward_dx_kernel <<<get_number_of_blocks(size, BLOCK), BLOCK, 0, get_cuda_stream() >>>(size, delta, x_norm, scales, variance,
+        tmp_sum_dy, tmp_sum_dy_xhat, batch, filters, spatial, eps);
+    CHECK_CUDA(cudaPeekAtLastError());
 }
 
 extern "C" void normalize_delta_gpu(float *x, float *mean, float *variance, float *mean_delta, float *variance_delta, int batch, int filters, int spatial, float *delta)
@@ -542,10 +595,12 @@ __global__ void mul_kernel(int N, float *X, int INCX, float *Y, int INCY)
 }
 
 
+/* double accumulation (float loses ~1e-4 relative over N ~ 10^6 elements, which deep training-mode BN
+   stacks amplify; cuDNN uses a stable reduction). fast_variance_kernel returns the biased (1/N) variance. */
 __global__ void  fast_mean_kernel(float *x, int batch, int filters, int spatial, float *mean)
 {
     const int threads = BLOCK;
-    __shared__ float local[threads];
+    __shared__ double local[threads];
 
     int id = threadIdx.x;
     local[id] = 0;
@@ -562,12 +617,12 @@ __global__ void  fast_mean_kernel(float *x, int batch, int filters, int spatial,
     __syncthreads();
 
     if(id == 0){
-        float mean_tmp = 0;
+        double mean_tmp = 0;
         for(i = 0; i < threads; ++i){
             mean_tmp += local[i];
         }
-        mean_tmp /= spatial * batch;
-        mean[filter] = mean_tmp;
+        mean_tmp /= (double)spatial * batch;
+        mean[filter] = (float)mean_tmp;
     }
 }
 
@@ -580,7 +635,7 @@ extern "C" void fast_mean_gpu(float *x, int batch, int filters, int spatial, flo
 __global__ void  fast_variance_kernel(float *x, float *mean, int batch, int filters, int spatial, float *variance)
 {
     const int threads = BLOCK;
-    __shared__ float local[threads];
+    __shared__ double local[threads];
 
     int id = threadIdx.x;
     local[id] = 0;
@@ -592,18 +647,18 @@ __global__ void  fast_variance_kernel(float *x, float *mean, int batch, int filt
         for(i = 0; i < spatial; i += threads){
             int index = j*spatial*filters + filter*spatial + i + id;
 
-            local[id] += (i+id < spatial) ? powf((x[index] - mean[filter]), 2) : 0;
+            if (i + id < spatial) { const double d = (double)x[index] - mean[filter]; local[id] += d * d; }
         }
     }
     __syncthreads();
 
     if(id == 0){
-        float variance_tmp = 0;
+        double variance_tmp = 0;
         for(i = 0; i < threads; ++i){
             variance_tmp += local[i];
         }
-        variance_tmp /= (spatial * batch);// -1);
-        variance[filter] = variance_tmp;
+        variance_tmp /= (double)spatial * batch;    // biased
+        variance[filter] = (float)variance_tmp;
     }
 }
 
@@ -1678,6 +1733,117 @@ extern "C" void backward_scale_channels_gpu(float *in_w_h_c_delta, int size, int
 }
 
 
+/* x' = x * scale + add for channels 0,1 of every anchor of a [yolo] output (one launch) */
+__global__ void yolo_xy_scale_kernel(float *x, int batch, int n, int no, int hw, float scale, float add)
+{
+    const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    const long long per = 2LL * hw, total = (long long)batch * n * per;
+    if (i >= total) return;
+    const long long ba = i / per, r = i % per;            /* (batch * anchor), within the 2 channels */
+    float *p = x + ba * (long long)no * hw + r;
+    *p = *p * scale + add;
+}
+
+extern "C" void yolo_xy_scale_gpu(float *x, int batch, int n, int no, int hw, float scale, float add)
+{
+    const long long t = (long long)batch * n * 2 * hw;
+    yolo_xy_scale_kernel <<<(unsigned)((t + BLOCK - 1) / BLOCK), BLOCK, 0, get_cuda_stream() >>>(x, batch, n, no, hw, scale, add);
+    CHECK_CUDA(cudaPeekAtLastError());
+}
+
+/* batched strided copy / axpy for [route] (one launch per input instead of one per image) */
+__global__ void strided_batch_kernel(long long n, int batch, const float *src, long long sstride, float *dst, long long dstride, int axpy)
+{
+    const long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n * batch) return;
+    const long long b = i / n, k = i % n;
+    const float v = src[b * sstride + k];
+    if (axpy) dst[b * dstride + k] += v;
+    else dst[b * dstride + k] = v;
+}
+
+/* 2D grid (y = image) without the 64-bit division per element, float4 when aligned; each element
+   is still one copy or one add, so the results are identical */
+__global__ void strided_batch_kernel2(int n, const float *src, long long sstride, float *dst, long long dstride, int axpy)
+{
+    const float *s = src + (long long)blockIdx.y * sstride;
+    float *d = dst + (long long)blockIdx.y * dstride;
+    for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < n; k += gridDim.x * blockDim.x) {
+        if (axpy) d[k] += s[k];
+        else d[k] = s[k];
+    }
+}
+
+__global__ void strided_batch_kernel4(int n4, const float4 *src, long long sstride4, float4 *dst, long long dstride4, int axpy)
+{
+    const float4 *s = src + (long long)blockIdx.y * sstride4;
+    float4 *d = dst + (long long)blockIdx.y * dstride4;
+    for (int k = blockIdx.x * blockDim.x + threadIdx.x; k < n4; k += gridDim.x * blockDim.x) {
+        const float4 v = s[k];
+        if (axpy) { float4 o = d[k]; o.x += v.x; o.y += v.y; o.z += v.z; o.w += v.w; d[k] = o; }
+        else d[k] = v;
+    }
+}
+
+extern "C" void strided_batch_copy_gpu(long long n, int batch, const float *src, long long sstride, float *dst, long long dstride, int axpy)
+{
+    const long long t = n * batch;
+    if (t <= 0) return;
+    if (n > INT_MAX / 2 || batch > 65535) {   /* fallback: flat index (int loop counter must not overflow) */
+        strided_batch_kernel <<<(unsigned)((t + BLOCK - 1) / BLOCK), BLOCK, 0, get_cuda_stream() >>>(n, batch, src, sstride, dst, dstride, axpy);
+        CHECK_CUDA(cudaPeekAtLastError());
+        return;
+    }
+    const int vec = n % 4 == 0 && sstride % 4 == 0 && dstride % 4 == 0 && ((size_t)src & 15) == 0 && ((size_t)dst & 15) == 0;
+    const long long m = vec ? n / 4 : n;
+    long long gx = (m + BLOCK - 1) / BLOCK;
+    if (gx > 65535) gx = 65535;
+    const dim3 grid((unsigned)gx, (unsigned)batch);
+    if (vec) strided_batch_kernel4 <<<grid, BLOCK, 0, get_cuda_stream() >>>((int)m, (const float4 *)src, sstride / 4, (float4 *)dst, dstride / 4, axpy);
+    else strided_batch_kernel2 <<<grid, BLOCK, 0, get_cuda_stream() >>>((int)n, src, sstride, dst, dstride, axpy);
+    CHECK_CUDA(cudaPeekAtLastError());
+}
+
+__global__ void add_channels_kernel(const float *in, int size, int channel_size, const float *add_c, float *out)
+{
+    const int index = blockIdx.x*blockDim.x + threadIdx.x;
+    if (index < size) out[index] = in[index] + add_c[index / channel_size];
+}
+
+extern "C" void add_channels_gpu(float *in_w_h_c, int size, int channel_size, float *add_c, float *out)
+{
+    const int num_blocks = get_number_of_blocks(size, BLOCK);
+    add_channels_kernel <<<num_blocks, BLOCK, 0, get_cuda_stream() >>>(in_w_h_c, size, channel_size, add_c, out);
+    CHECK_CUDA(cudaPeekAtLastError());
+}
+
+/* one block per (batch, channel) plane: deterministic plane sum */
+__global__ void backward_add_channels_kernel(const float *delta, int channel_size, float *from_delta, float *c_delta)
+{
+    __shared__ float part[BLOCK];
+    const int p = blockIdx.x;
+    const size_t base = (size_t)p * channel_size;
+    float s = 0;
+    for (int i = threadIdx.x; i < channel_size; i += blockDim.x) {
+        const float d = delta[base + i];
+        s += d;
+        from_delta[base + i] += d;
+    }
+    part[threadIdx.x] = s;
+    __syncthreads();
+    for (int st = blockDim.x / 2; st > 0; st >>= 1) {
+        if (threadIdx.x < st) part[threadIdx.x] += part[threadIdx.x + st];
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) c_delta[p] += part[0];
+}
+
+extern "C" void backward_add_channels_gpu(float *delta, int size, int channel_size, float *from_delta, float *c_delta)
+{
+    backward_add_channels_kernel <<<size / channel_size, BLOCK, 0, get_cuda_stream() >>>(delta, channel_size, from_delta, c_delta);
+    CHECK_CUDA(cudaPeekAtLastError());
+}
+
 __global__ void sam_kernel(float *in_w_h_c, int size, int channel_size, float *scales_c, float *out)
 {
     const int index = blockIdx.x*blockDim.x + threadIdx.x;
@@ -2390,38 +2556,27 @@ extern "C" void P_constrastive_f_det_gpu(int *labels, unsigned int feature_size,
 
 
 
-__global__ void coord_conv_kernel(float *dst, int w, int h, int chan, int batch, int type)
+/* writes the coordinate maps at the element itself (channels 0: x, 1: y, 2: radius in [-1,1)), bounds-checked */
+__global__ void coord_conv_kernel(float *dst, int size, int w, int h, int chan, int batch, int type)
 {
-    int i = blockIdx.x*blockDim.x + threadIdx.x;
-
+    const int index = blockIdx.x*blockDim.x + threadIdx.x;
+    if (index >= size) return;
+    int i = index;
     const int x = i % w;
     i = i / w;
     const int y = i % h;
     i = i / h;
     const int c = i % chan;
-    //i = i / chan;
-    //const int b = i % batch;
 
     if (type == 0) {
-        if (c == 0) {
-            const float x_val = (2.0f * x) / w - 1.0f;  // [-1; 1)
-            dst[i] = x_val; // x - coord
-        }
-        else if (c == 1) {
-            const float y_val = (2.0f * y) / h - 1.0f;  // [-1; 1)
-            dst[i] = y_val; // y - coord
-        }
-        else if (c == 2) {
-            const float x_val = (2.0f * x) / w - 1.0f;  // [-1; 1)
-            const float y_val = (2.0f * y) / h - 1.0f;  // [-1; 1)
-            const float rad_val = sqrtf(x_val*x_val + y_val*y_val);  // [0; 1.414)
-            dst[i] = rad_val; // rad - coord
-        }
+        const float x_val = (2.0f * x) / w - 1.0f;  // [-1; 1)
+        const float y_val = (2.0f * y) / h - 1.0f;  // [-1; 1)
+        if (c == 0) dst[index] = x_val;
+        else if (c == 1) dst[index] = y_val;
+        else if (c == 2) dst[index] = sqrtf(x_val*x_val + y_val*y_val);
     }
     else if (type == 1) {
-        if (c >= 0 && c <= 2) {
-            dst[i] = 0;
-        }
+        if (c >= 0 && c <= 2) dst[index] = 0;
     }
 }
 
@@ -2429,7 +2584,7 @@ extern "C" void coord_conv_gpu(float *dst, int size, int w, int h, int chan, int
 {
     const int block_size = BLOCK;
     const int num_blocks = get_number_of_blocks(size, block_size);
-    coord_conv_kernel <<<num_blocks, block_size, 0, get_cuda_stream() >>> (dst, w, h, chan, b, type);
+    coord_conv_kernel <<<num_blocks, block_size, 0, get_cuda_stream() >>> (dst, size, w, h, chan, b, type);
 
     CHECK_CUDA(cudaPeekAtLastError());
 }
@@ -2466,5 +2621,52 @@ extern "C" void backward_implicit_gpu(int batch, int nweights, float *weight_upd
 {
     int size = nweights;
     backward_implicit_kernel <<<cuda_gridsize(size), BLOCK, 0, get_cuda_stream() >>> (size, batch, nweights, weight_updates_gpu, delta_gpu);
+    CHECK_CUDA(cudaPeekAtLastError());
+}
+
+
+/* mixed precision - set *flag if any element is Inf/NaN (bit test, independent of fast-math) */
+__global__ void nonfinite_flag_kernel(const float *x, size_t n, int *flag)
+{
+    size_t i = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const size_t step = (size_t)gridDim.x * blockDim.x;
+    for (; i < n; i += step) {
+        const unsigned int u = __float_as_uint(x[i]);
+        if ((u & 0x7fffffffu) >= 0x7f800000u) { *flag = 1; return; }
+    }
+}
+
+extern "C" void check_nonfinite_ongpu(const float *x, size_t n, int *flag_gpu)
+{
+    if (!x || n == 0) return;
+    int blocks = (int)((n + BLOCK - 1) / BLOCK);
+    if (blocks > 1024) blocks = 1024;
+    nonfinite_flag_kernel <<<blocks, BLOCK, 0, get_cuda_stream()>>>(x, n, flag_gpu);
+    CHECK_CUDA(cudaPeekAtLastError());
+}
+
+/* [space_to_depth] (YOLOv7 ReOrg) - see space_to_depth_layer.c for the index map */
+__global__ void space_to_depth_kernel(const float *in, float *out, int w, int h, int c, int batch, int backward)
+{
+    const size_t n = (size_t)batch * 4 * c * (h / 2) * (w / 2);
+    /* cuda_gridsize() switches to a 2D grid above 65535 blocks (P6 at 1280: batch >= 7) - the y index is part of o */
+    size_t o = ((size_t)blockIdx.y * gridDim.x + blockIdx.x) * blockDim.x + threadIdx.x;
+    if (o >= n) return;
+    const int ow = w / 2, oh = h / 2;
+    const int x = o % ow;
+    const int y = (o / ow) % oh;
+    const int ch = (o / ((size_t)ow * oh)) % (4 * c);
+    const int b = o / ((size_t)ow * oh * 4 * c);
+    const int g = ch / c, k = ch % c;
+    const int dy = g & 1, dx = g >> 1;
+    const size_t i = (((size_t)b * c + k) * h + 2 * y + dy) * w + 2 * x + dx;
+    if (backward) out[i] += in[o];   /* one output element per input element: no conflicts */
+    else out[o] = in[i];
+}
+
+extern "C" void space_to_depth_gpu(const float *in, float *out, int w, int h, int c, int batch, int backward)
+{
+    const size_t n = (size_t)batch * 4 * c * (h / 2) * (w / 2);
+    space_to_depth_kernel <<<cuda_gridsize(n), BLOCK, 0, get_cuda_stream()>>>(in, out, w, h, c, batch, backward);
     CHECK_CUDA(cudaPeekAtLastError());
 }

@@ -124,7 +124,7 @@ cv::Mat zed_capture_rgb(sl::Camera &zed) {
     sl::Mat left;
     zed.retrieveImage(left);
     cv::Mat left_rgb;
-    cv::cvtColor(slMat2cvMat(left), left_rgb, CV_RGBA2RGB);
+    cv::cvtColor(slMat2cvMat(left), left_rgb, cv::COLOR_RGBA2RGB);
     return left_rgb;
 }
 
@@ -181,6 +181,7 @@ void draw_boxes(cv::Mat mat_img, std::vector<bbox_t> result_vec, std::vector<std
     int current_det_fps = -1, int current_cap_fps = -1)
 {
     int const colors[6][3] = { { 1,0,1 },{ 0,0,1 },{ 0,1,1 },{ 0,1,0 },{ 1,1,0 },{ 1,0,0 } };
+    (void)colors;   /* -Wunused */
 
     for (auto &i : result_vec) {
         cv::Scalar color = obj_id_to_color(i.obj_id);
@@ -189,7 +190,7 @@ void draw_boxes(cv::Mat mat_img, std::vector<bbox_t> result_vec, std::vector<std
             std::string obj_name = obj_names[i.obj_id];
             if (i.track_id > 0) obj_name += " - " + std::to_string(i.track_id);
             cv::Size const text_size = getTextSize(obj_name, cv::FONT_HERSHEY_COMPLEX_SMALL, 1.2, 2, 0);
-            int max_width = (text_size.width > i.w + 2) ? text_size.width : (i.w + 2);
+            int max_width = (text_size.width > (int)(i.w + 2)) ? text_size.width : (i.w + 2);
             max_width = std::max(max_width, (int)i.w + 2);
             //max_width = std::max(max_width, 283);
             std::string coords_3d;
@@ -198,13 +199,13 @@ void draw_boxes(cv::Mat mat_img, std::vector<bbox_t> result_vec, std::vector<std
                 ss << std::fixed << std::setprecision(2) << "x:" << i.x_3d << "m y:" << i.y_3d << "m z:" << i.z_3d << "m ";
                 coords_3d = ss.str();
                 cv::Size const text_size_3d = getTextSize(ss.str(), cv::FONT_HERSHEY_COMPLEX_SMALL, 0.8, 1, 0);
-                int const max_width_3d = (text_size_3d.width > i.w + 2) ? text_size_3d.width : (i.w + 2);
+                int const max_width_3d = (text_size_3d.width > (int)(i.w + 2)) ? text_size_3d.width : (i.w + 2);
                 if (max_width_3d > max_width) max_width = max_width_3d;
             }
 
             cv::rectangle(mat_img, cv::Point2f(std::max((int)i.x - 1, 0), std::max((int)i.y - 35, 0)),
                 cv::Point2f(std::min((int)i.x + max_width, mat_img.cols - 1), std::min((int)i.y, mat_img.rows - 1)),
-                color, CV_FILLED, 8, 0);
+                color, cv::FILLED, 8, 0);
             putText(mat_img, obj_name, cv::Point2f(i.x, i.y - 16), cv::FONT_HERSHEY_COMPLEX_SMALL, 1.2, cv::Scalar(0, 0, 0), 2);
             if(!coords_3d.empty()) putText(mat_img, coords_3d, cv::Point2f(i.x, i.y-1), cv::FONT_HERSHEY_COMPLEX_SMALL, 0.8, cv::Scalar(0, 0, 0), 1);
         }
@@ -285,16 +286,21 @@ int main(int argc, char *argv[])
     else if (argc > 1) filename = argv[1];
 
     float const thresh = (argc > 5) ? std::stof(argv[5]) : 0.2;
+    (void)thresh;   /* -Wunused */
 
     Detector detector(cfg_file, weights_file);
 
     auto obj_names = objects_names_from_file(names_file);
     std::string out_videofile = "result.avi";
     bool const save_output_videofile = false;   // true - for history
+    (void)save_output_videofile;   /* -Wunused */
     bool const send_network = false;        // true - for remote detection
+    (void)send_network;   /* -Wunused */
     bool const use_kalman_filter = false;   // true - for stationary camera
+    (void)use_kalman_filter;   /* -Wunused */
 
     bool detection_sync = true;             // true - for video-file
+    (void)detection_sync;   /* used only in some build configurations */
 #ifdef TRACK_OPTFLOW    // for slow GPU
     detection_sync = false;
     Tracker_optflow tracker_flow;
@@ -370,18 +376,18 @@ int main(int argc, char *argv[])
                     cap >> cur_frame;
                 }
 #ifdef CV_VERSION_EPOCH // OpenCV 2.x
-                video_fps = cap.get(CV_CAP_PROP_FPS);
+                video_fps = cap.get(cv::CAP_PROP_FPS);
 #else
                 video_fps = cap.get(cv::CAP_PROP_FPS);
 #endif
                 cv::Size const frame_size = cur_frame.size();
-                //cv::Size const frame_size(cap.get(CV_CAP_PROP_FRAME_WIDTH), cap.get(CV_CAP_PROP_FRAME_HEIGHT));
+                //cv::Size const frame_size(cap.get(cv::CAP_PROP_FRAME_WIDTH), cap.get(cv::CAP_PROP_FRAME_HEIGHT));
                 std::cout << "\n Video size: " << frame_size << std::endl;
 
                 cv::VideoWriter output_video;
                 if (save_output_videofile)
 #ifdef CV_VERSION_EPOCH // OpenCV 2.x
-                    output_video.open(out_videofile, CV_FOURCC('D', 'I', 'V', 'X'), std::max(35, video_fps), frame_size, true);
+                    output_video.open(out_videofile, cv::VideoWriter::fourcc('D', 'I', 'V', 'X'), std::max(35, video_fps), frame_size, true);
 #else
                     output_video.open(out_videofile, cv::VideoWriter::fourcc('D', 'I', 'V', 'X'), std::max(35, video_fps), frame_size, true);
 #endif
@@ -579,7 +585,7 @@ int main(int argc, char *argv[])
                         cv::Mat output_frame;
                         do {
                             detection_data = draw2write.receive();
-                            if(detection_data.draw_frame.channels() == 4) cv::cvtColor(detection_data.draw_frame, output_frame, CV_RGBA2RGB);
+                            if(detection_data.draw_frame.channels() == 4) cv::cvtColor(detection_data.draw_frame, output_frame, cv::COLOR_RGBA2RGB);
                             else output_frame = detection_data.draw_frame;
                             output_video << output_frame;
                         } while (!detection_data.exit_flag);

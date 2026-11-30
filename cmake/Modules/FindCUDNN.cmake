@@ -25,12 +25,24 @@
 
 include(FindPackageHandleStandardArgs)
 
-find_path(CUDNN_INCLUDE_DIR NAMES cudnn.h cudnn_v8.h cudnn_v7.h
-  HINTS $ENV{CUDA_PATH} $ENV{CUDA_TOOLKIT_ROOT_DIR} $ENV{CUDA_HOME} $ENV{CUDNN_ROOT_DIR} /usr/include
-  PATH_SUFFIXES cuda/include include)
-find_library(CUDNN_LIBRARY NAMES cudnn cudnn8 cudnn7
-  HINTS $ENV{CUDA_PATH} $ENV{CUDA_TOOLKIT_ROOT_DIR} $ENV{CUDA_HOME} $ENV{CUDNN_ROOT_DIR} /usr/lib/x86_64-linux-gnu/
-  PATH_SUFFIXES lib lib64 cuda/lib cuda/lib64 lib/x64 cuda/lib/x64)
+# cuDNN 9 layouts (Windows installer: <root>/include/<cuda major.minor>/cudnn.h,
+# <root>/lib/<cuda major.minor>/x64/cudnn.lib, <root>/bin/<cuda major.minor>/cudnn64_9.dll;
+# Linux tarball / apt: <root>/include, <root>/lib[64]). Hints: -DCUDNN_ROOT=..., env CUDNN_ROOT_DIR / CUDNN_PATH.
+set(_cudnn_cuda_ver "")
+if(CMAKE_CUDA_COMPILER_VERSION)
+  string(REGEX MATCH "^[0-9]+\\.[0-9]+" _cudnn_cuda_ver "${CMAKE_CUDA_COMPILER_VERSION}")
+endif()
+set(_cudnn_hints ${CUDNN_ROOT} $ENV{CUDNN_ROOT_DIR} $ENV{CUDNN_PATH} $ENV{CUDA_PATH} $ENV{CUDA_TOOLKIT_ROOT_DIR} $ENV{CUDA_HOME})
+if(WIN32)
+  file(GLOB _cudnn_win_roots "$ENV{ProgramFiles}/NVIDIA/CUDNN/v9.*" "$ENV{ProgramFiles}/NVIDIA/CUDNN/v*")
+  list(APPEND _cudnn_hints ${_cudnn_win_roots})
+endif()
+find_path(CUDNN_INCLUDE_DIR NAMES cudnn.h cudnn_v9.h cudnn_v8.h
+  HINTS ${_cudnn_hints} /usr/include
+  PATH_SUFFIXES include/${_cudnn_cuda_ver} cuda/include include)
+find_library(CUDNN_LIBRARY NAMES cudnn cudnn9 cudnn8
+  HINTS ${_cudnn_hints} /usr/lib/x86_64-linux-gnu/
+  PATH_SUFFIXES lib/${_cudnn_cuda_ver}/x64 lib lib64 cuda/lib cuda/lib64 lib/x64 cuda/lib/x64)
 if(EXISTS "${CUDNN_INCLUDE_DIR}/cudnn.h")
   file(READ ${CUDNN_INCLUDE_DIR}/cudnn.h CUDNN_HEADER_CONTENTS)
 elseif(EXISTS "${CUDNN_INCLUDE_DIR}/cudnn_v8.h")
@@ -81,9 +93,10 @@ find_package_handle_standard_args(CUDNN
 )
 
 if(WIN32)
-  set(CUDNN_DLL_DIR ${CUDNN_INCLUDE_DIR})
-  list(TRANSFORM CUDNN_DLL_DIR APPEND "/../bin")
-  find_file(CUDNN_LIBRARY_DLL NAMES cudnn64_${CUDNN_VERSION_MAJOR}.dll PATHS ${CUDNN_DLL_DIR})
+  # the DLL name uses the major version parsed from cudnn_version.h (_CUDNN_VERSION_MAJOR)
+  get_filename_component(_cudnn_root "${CUDNN_INCLUDE_DIR}" DIRECTORY)
+  find_file(CUDNN_LIBRARY_DLL NAMES cudnn64_${_CUDNN_VERSION_MAJOR}.dll
+    PATHS "${CUDNN_INCLUDE_DIR}/../bin" "${_cudnn_root}/bin/${_cudnn_cuda_ver}" "${_cudnn_root}/../bin/${_cudnn_cuda_ver}" "${_cudnn_root}/bin")
 endif()
 
 if( CUDNN_FOUND AND NOT TARGET CuDNN::CuDNN )

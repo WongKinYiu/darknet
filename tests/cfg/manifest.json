@@ -1,0 +1,22 @@
+{
+ "new_only": [
+  "t_fix_shortcut_nonorm",
+  "t_fix_rnn_noconv"
+ ],
+ "gpu_only": [],
+ "xfail": {
+  "baseline_cpu": {
+   "t_conv_xnor": "binarize_weights() size = nweights (CPU OOB)",
+   "t_lstm.train": "lstm l.delta never allocated (CPU train NULL deref)",
+   "t_conv_lstm.train": "conv_lstm l.delta never allocated (CPU train NULL deref)",
+   "t_empty": "[empty]/[silence] alias prev output -> double free in free_network"
+  },
+  "baseline_gpu": {
+   "t_empty": "[empty]/[silence] alias prev output -> double free in free_network"
+  }
+ },
+ "platform_specific": [
+  "t_platform_dropout",
+  "t_norm_misc"
+ ]
+}

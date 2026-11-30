@@ -1,4 +1,6 @@
+#include "dn_float.h"
 #include "yolo_layer.h"
+#include "yolo_ota.h"
 #include "activations.h"
 #include "blas.h"
 #include "box.h"
@@ -59,19 +61,20 @@ layer make_yolo_layer(int batch, int w, int h, int n, int total, int *mask, int 
 #ifdef GPU
     l.forward_gpu = forward_yolo_layer_gpu;
     l.backward_gpu = backward_yolo_layer_gpu;
+    l.pinned_n = (size_t)batch * l.outputs;
     l.output_gpu = cuda_make_array(l.output, batch*l.outputs);
     l.output_avg_gpu = cuda_make_array(l.output, batch*l.outputs);
     l.delta_gpu = cuda_make_array(l.delta, batch*l.outputs);
 
     free(l.output);
-    if (cudaSuccess == cudaHostAlloc(&l.output, batch*l.outputs*sizeof(float), cudaHostRegisterMapped)) l.output_pinned = 1;
+    if (cudaSuccess == cudaHostAlloc((void **)&l.output, batch*l.outputs*sizeof(float), cudaHostRegisterMapped)) l.output_pinned = 1;
     else {
         cudaGetLastError(); // reset CUDA-error
         l.output = (float*)xcalloc(batch * l.outputs, sizeof(float));
     }
 
     free(l.delta);
-    if (cudaSuccess == cudaHostAlloc(&l.delta, batch*l.outputs*sizeof(float), cudaHostRegisterMapped)) l.delta_pinned = 1;
+    if (cudaSuccess == cudaHostAlloc((void **)&l.delta, batch*l.outputs*sizeof(float), cudaHostRegisterMapped)) l.delta_pinned = 1;
     else {
         cudaGetLastError(); // reset CUDA-error
         l.delta = (float*)xcalloc(batch * l.outputs, sizeof(float));
@@ -92,7 +95,7 @@ void resize_yolo_layer(layer *l, int w, int h)
     l->outputs = h*w*l->n*(l->classes + 4 + 1);
     l->inputs = l->outputs;
 
-    if (l->embedding_output) l->embedding_output = (float*)xrealloc(l->output, l->batch * l->embedding_size * l->n * l->h * l->w * sizeof(float));
+    if (l->embedding_output) l->embedding_output = (float*)xrealloc(l->embedding_output, l->batch * l->embedding_size * l->n * l->h * l->w * sizeof(float));
     if (l->labels) l->labels = (int*)xrealloc(l->labels, l->batch * l->n * l->h * l->w * sizeof(int));
     if (l->class_ids) l->class_ids = (int*)xrealloc(l->class_ids, l->batch * l->n * l->h * l->w * sizeof(int));
 
@@ -100,31 +103,35 @@ void resize_yolo_layer(layer *l, int w, int h)
     if (!l->delta_pinned) l->delta = (float*)xrealloc(l->delta, l->batch*l->outputs*sizeof(float));
 
 #ifdef GPU
-    if (l->output_pinned) {
+    /* pinned buffers are kept when they are large enough (cudaHostAlloc of hundreds of MB per resize
+       is slow); the contents are rewritten by every forward / backward */
+    const int grow = (size_t)l->batch * l->outputs > l->pinned_n;
+    if (l->output_pinned && grow) {
         CHECK_CUDA(cudaFreeHost(l->output));
-        if (cudaSuccess != cudaHostAlloc(&l->output, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
+        if (cudaSuccess != cudaHostAlloc((void **)&l->output, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
             cudaGetLastError(); // reset CUDA-error
             l->output = (float*)xcalloc(l->batch * l->outputs, sizeof(float));
             l->output_pinned = 0;
         }
     }
 
-    if (l->delta_pinned) {
+    if (l->delta_pinned && grow) {
         CHECK_CUDA(cudaFreeHost(l->delta));
-        if (cudaSuccess != cudaHostAlloc(&l->delta, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
+        if (cudaSuccess != cudaHostAlloc((void **)&l->delta, l->batch*l->outputs * sizeof(float), cudaHostRegisterMapped)) {
             cudaGetLastError(); // reset CUDA-error
             l->delta = (float*)xcalloc(l->batch * l->outputs, sizeof(float));
             l->delta_pinned = 0;
         }
     }
 
+    if (grow) l->pinned_n = (size_t)l->batch * l->outputs;
     cuda_free(l->delta_gpu);
     cuda_free(l->output_gpu);
     cuda_free(l->output_avg_gpu);
 
-    l->delta_gpu =     cuda_make_array(l->delta, l->batch*l->outputs);
-    l->output_gpu =    cuda_make_array(l->output, l->batch*l->outputs);
-    l->output_avg_gpu = cuda_make_array(l->output, l->batch*l->outputs);
+    l->delta_gpu =     cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
+    l->output_gpu =    cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
+    l->output_avg_gpu = cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
 #endif
 }
 
@@ -153,7 +160,7 @@ box get_yolo_box(float *x, float *biases, int n, int index, int i, int j, int lw
 
 static inline float fix_nan_inf(float val)
 {
-    if (isnan(val) || isinf(val)) val = 0;
+    if (dn_isnan(val) || dn_isinf(val)) val = 0;
     return val;
 }
 
@@ -312,7 +319,7 @@ void delta_yolo_class(float *output, float *delta, int index, int class_id, int 
         float y_true = 1;
         if(label_smooth_eps) y_true = y_true *  (1 - label_smooth_eps) + 0.5*label_smooth_eps;
         float result_delta = y_true - output[index + stride*class_id];
-        if(!isnan(result_delta) && !isinf(result_delta)) delta[index + stride*class_id] = result_delta;
+        if(!dn_isnan(result_delta) && !dn_isinf(result_delta)) delta[index + stride*class_id] = result_delta;
         //delta[index + stride*class_id] = 1 - output[index + stride*class_id];
 
         if (classes_multipliers) delta[index + stride*class_id] *= classes_multipliers[class_id];
@@ -345,7 +352,7 @@ void delta_yolo_class(float *output, float *delta, int index, int class_id, int 
             float y_true = ((n == class_id) ? 1 : 0);
             if (label_smooth_eps) y_true = y_true *  (1 - label_smooth_eps) + 0.5*label_smooth_eps;
             float result_delta = y_true - output[index + stride*n];
-            if (!isnan(result_delta) && !isinf(result_delta)) delta[index + stride*n] = result_delta;
+            if (!dn_isnan(result_delta) && !dn_isinf(result_delta)) delta[index + stride*n] = result_delta;
 
             if (classes_multipliers && n == class_id) delta[index + stride*class_id] *= classes_multipliers[class_id] * cls_normalizer;
             if (n == class_id && avg_cat) *avg_cat += output[index + stride*n];
@@ -399,17 +406,26 @@ void *process_batch(void* ptr)
 
         //float tot_iou = 0;
         float tot_giou = 0;
+        (void)tot_giou;   /* -Wunused */
         float tot_diou = 0;
+        (void)tot_diou;   /* -Wunused */
         float tot_ciou = 0;
+        (void)tot_ciou;   /* -Wunused */
         //float tot_iou_loss = 0;
         //float tot_giou_loss = 0;
         float tot_diou_loss = 0;
+        (void)tot_diou_loss;   /* -Wunused */
         float tot_ciou_loss = 0;
+        (void)tot_ciou_loss;   /* -Wunused */
         float recall = 0;
+        (void)recall;   /* -Wunused */
         float recall75 = 0;
+        (void)recall75;   /* -Wunused */
         float avg_cat = 0;
         float avg_obj = 0;
+        (void)avg_obj;   /* -Wunused */
         float avg_anyobj = 0;
+        (void)avg_anyobj;   /* -Wunused */
         //int count = 0;
         //int class_count = 0;
 
@@ -423,6 +439,7 @@ void *process_batch(void* ptr)
                     box pred = get_yolo_box(l.output, l.biases, l.mask[n], box_index, i, j, l.w, l.h, state.net.w, state.net.h, l.w * l.h, l.new_coords);
                     float best_match_iou = 0;
                     int best_match_t = 0;
+                    (void)best_match_t;   /* -Wunused */
                     float best_iou = 0;
                     int best_t = 0;
                     for (t = 0; t < l.max_boxes; ++t) {
@@ -436,7 +453,7 @@ void *process_batch(void* ptr)
                         }
 
                         float objectness = l.output[obj_index];
-                        if (isnan(objectness) || isinf(objectness)) l.output[obj_index] = 0;
+                        if (dn_isnan(objectness) || dn_isinf(objectness)) l.output[obj_index] = 0;
                         int class_id_match = compare_yolo_class(l.output, l.classes, class_index, l.w * l.h, objectness, class_id, 0.25f);
 
                         float iou = box_iou(pred, truth);
@@ -508,10 +525,9 @@ void *process_batch(void* ptr)
             if (!truth.x) break;  // continue;
             if (truth.x < 0 || truth.y < 0 || truth.x > 1 || truth.y > 1 || truth.w < 0 || truth.h < 0) {
                 char buff[256];
+                (void)buff;   /* -Wunused */
                 printf(" Wrong label: truth.x = %f, truth.y = %f, truth.w = %f, truth.h = %f \n", truth.x, truth.y, truth.w, truth.h);
-                sprintf(buff, "echo \"Wrong label: truth.x = %f, truth.y = %f, truth.w = %f, truth.h = %f\" >> bad_label.list",
-                    truth.x, truth.y, truth.w, truth.h);
-                system(buff);
+                dn_bad_label("Wrong label: truth.x = %f, truth.y = %f, truth.w = %f, truth.h = %f\n", truth.x, truth.y, truth.w, truth.h);
             }
             int class_id = state.truth[t * l.truth_size + b * l.truths + 4];
             if (class_id >= l.classes || class_id < 0) continue; // if label contains class_id more than number of classes in the cfg-file and class_id check garbage value
@@ -659,13 +675,37 @@ void *process_batch(void* ptr)
 
 
 
+static int is_last_ota_layer(const network *net, int index)
+{
+    int k;
+    for (k = index + 1; k < net->n; ++k) if (net->layers[k].type == YOLO && net->layers[k].ota) return 0;
+    return 1;
+}
+
 void forward_yolo_layer(const layer l, network_state state)
 {
     //int i, j, b, t, n;
     memcpy(l.output, state.input, l.outputs*l.batch * sizeof(float));
     int b, n;
+    if (l.ota) {   /* input = logits; output = sigmoid (x,y -> *2-0.5); loss on the last ota layer */
+#ifdef GPU
+        if (gpu_index < 0)
+#endif
+        {
+            activate_array(l.output, l.outputs*l.batch, LOGISTIC);
+            for (b = 0; b < l.batch; ++b) for (n = 0; n < l.n; ++n)
+                scal_add_cpu(2 * l.w*l.h, l.scale_x_y, -0.5*(l.scale_x_y - 1), l.output + entry_index(l, b, n*l.w*l.h, 0), 1);
+        }
+        if (!state.train) return;
+        if (is_last_ota_layer(&state.net, state.index)) forward_yolo_ota_network(state.net, state.index, state.truth, 0);
+        return;
+    }
 
-#ifndef GPU
+    int done_on_gpu = 0;   /* run-time, not compile-time (GPU build with -gpu -1) */
+#ifdef GPU
+    done_on_gpu = (gpu_index >= 0);
+#endif
+    if (!done_on_gpu) {
     for (b = 0; b < l.batch; ++b) {
         for (n = 0; n < l.n; ++n) {
             int bbox_index = entry_index(l, b, n*l.w*l.h, 0);
@@ -680,7 +720,8 @@ void forward_yolo_layer(const layer l, network_state state)
             scal_add_cpu(2 * l.w*l.h, l.scale_x_y, -0.5*(l.scale_x_y - 1), l.output + bbox_index, 1);    // scale x,y
         }
     }
-#endif
+    }
+
 
     // delta is zeroed
     memset(l.delta, 0, l.outputs * l.batch * sizeof(float));
@@ -691,18 +732,8 @@ void forward_yolo_layer(const layer l, network_state state)
     for (i = 0; i < l.batch * l.w*l.h*l.n; ++i) l.class_ids[i] = -1;
     //float avg_iou = 0;
     float tot_iou = 0;
-    float tot_giou = 0;
-    float tot_diou = 0;
-    float tot_ciou = 0;
     float tot_iou_loss = 0;
     float tot_giou_loss = 0;
-    float tot_diou_loss = 0;
-    float tot_ciou_loss = 0;
-    float recall = 0;
-    float recall75 = 0;
-    float avg_cat = 0;
-    float avg_obj = 0;
-    float avg_anyobj = 0;
     int count = 0;
     int class_count = 0;
     *(l.cost) = 0;
@@ -929,7 +960,8 @@ void forward_yolo_layer(const layer l, network_state state)
 
 void backward_yolo_layer(const layer l, network_state state)
 {
-   axpy_cpu(l.batch*l.inputs, 1, l.delta, 1, state.delta, 1);
+   /* same scaling as backward_yolo_layer_gpu */
+   axpy_cpu(l.batch*l.inputs, state.net.loss_scale * l.delta_normalizer, l.delta, 1, state.delta, 1);
 }
 
 // Converts output of the network to detection boxes
@@ -1030,6 +1062,7 @@ void correct_yolo_boxes(detection *dets, int n, int w, int h, int netw, int neth
 
 int yolo_num_detections(layer l, float thresh)
 {
+    if (l.yolo_aux) return 0;   /* auxiliary head (YOLOv7 IAuxDetect) */
     int i, n;
     int count = 0;
     for(n = 0; n < l.n; ++n){
@@ -1045,6 +1078,7 @@ int yolo_num_detections(layer l, float thresh)
 
 int yolo_num_detections_batch(layer l, float thresh, int batch)
 {
+    if (l.yolo_aux) return 0;   /* auxiliary head (YOLOv7 IAuxDetect) */
     int i, n;
     int count = 0;
     for (i = 0; i < l.w*l.h; ++i){
@@ -1086,6 +1120,7 @@ void avg_flipped_yolo(layer l)
 
 int get_yolo_detections(layer l, int w, int h, int netw, int neth, float thresh, int *map, int relative, detection *dets, int letter)
 {
+    if (l.yolo_aux) return 0;   /* auxiliary head (YOLOv7 IAuxDetect) */
     //printf("\n l.batch = %d, l.w = %d, l.h = %d, l.n = %d \n", l.batch, l.w, l.h, l.n);
     int i,j,n;
     float *predictions = l.output;
@@ -1125,6 +1160,7 @@ int get_yolo_detections(layer l, int w, int h, int netw, int neth, float thresh,
 
 int get_yolo_detections_batch(layer l, int w, int h, int netw, int neth, float thresh, int *map, int relative, detection *dets, int letter, int batch)
 {
+    if (l.yolo_aux) return 0;   /* auxiliary head (YOLOv7 IAuxDetect) */
     int i,j,n;
     float *predictions = l.output;
     //if (l.batch == 2) avg_flipped_yolo(l);
@@ -1171,6 +1207,27 @@ void forward_yolo_layer_gpu(const layer l, network_state state)
     //copy_ongpu(l.batch*l.inputs, state.input, 1, l.output_gpu, 1);
     simple_copy_ongpu(l.batch*l.inputs, state.input, l.output_gpu);
     int b, n;
+    if (l.ota) {   /* see forward_yolo_layer; the loss itself runs on the CPU over all ota layers */
+        activate_array_ongpu(l.output_gpu, l.batch*l.outputs, LOGISTIC);
+        yolo_xy_scale_gpu(l.output_gpu, l.batch, l.n, 5 + l.classes, l.w*l.h, l.scale_x_y, -0.5f*(l.scale_x_y - 1));   /* one launch */
+        (void)b; (void)n;
+        if (!state.train || l.onlyforward) {
+            cuda_pull_array_async(l.output_gpu, l.output, l.batch*l.outputs);
+            CHECK_CUDA(cudaPeekAtLastError());
+            return;
+        }
+        if (!is_last_ota_layer(&state.net, state.index)) return;
+        static int ota_time = -1;
+        if (ota_time < 0) ota_time = getenv("DARKNET_OTA_TIME") != NULL;
+        double t0 = ota_time ? what_time_is_it_now() : 0;
+        float *truth_cpu = (float *)xcalloc((size_t)l.batch*l.truths, sizeof(float));
+        cuda_pull_array(state.truth, truth_cpu, l.batch*l.truths);
+        forward_yolo_ota_network(state.net, state.index, truth_cpu, 1);
+        free(truth_cpu);
+        if (ota_time) { cudaStreamSynchronize(get_cuda_stream());
+            fprintf(stderr, "OTA-TIME loss %.1f ms\n", 1000 * (what_time_is_it_now() - t0)); }
+        return;
+    }
     for (b = 0; b < l.batch; ++b){
         for(n = 0; n < l.n; ++n){
             int bbox_index = entry_index(l, b, n*l.w*l.h, 0);

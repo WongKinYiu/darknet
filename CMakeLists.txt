@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.19)
+cmake_minimum_required(VERSION 3.19...4.4)
 include(CMakeDependentOption)
 
 option(CMAKE_VERBOSE_MAKEFILE "Create verbose makefile" OFF)
@@ -11,7 +11,7 @@ option(ENABLE_OPENCV "Enable OpenCV integration" OFF)
 option(ENABLE_CUDA "Enable CUDA support" OFF)
 cmake_dependent_option(ENABLE_CUDA_OPENGL_INTEGRATION "Build darknet with support for running networks straight from OpenGL textures" ON "ENABLE_CUDA" OFF)
 option(ENABLE_CUDNN "Enable CUDNN" OFF)
-option(ENABLE_CUDNN_HALF "Enable CUDNN Half precision" OFF)
+option(ENABLE_CUDNN_HALF "Enable CUDNN Half precision (Tensor Cores; every supported GPU, sm_75+, has them)" ON)
 option(ENABLE_ZED_CAMERA "Enable ZED Camera support" OFF)
 option(ENABLE_VCPKG_INTEGRATION "Enable VCPKG integration" OFF)
 option(ENABLE_DEPLOY_CUSTOM_CMAKE_MODULES "Copy custom CMake modules for downstream integration" OFF)
@@ -68,11 +68,6 @@ if(ENABLE_OPENCV)
   endif()
 endif()
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^x86" OR CMAKE_SYSTEM_PROCESSOR MATCHES "^AMD64")
-  set(IS_X86 TRUE)
-else()
-  set(IS_X86 FALSE)
-endif()
 
 if(ENABLE_VCPKG_INTEGRATION AND DEFINED ENV{VCPKG_ROOT} AND NOT DEFINED CMAKE_TOOLCHAIN_FILE)
   set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
@@ -131,7 +126,25 @@ project(Darknet VERSION ${Darknet_VERSION})
 enable_language(C)
 enable_language(CXX)
 
-set(CMAKE_CXX_STANDARD 11)
+# must run after project(): CMAKE_SYSTEM_PROCESSOR is still empty before it
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86|X86|i[3-6]86|AMD64|amd64)")
+  set(IS_X86 TRUE)
+else()
+  set(IS_X86 FALSE)
+endif()
+
+# C23 (GCC/Clang; MSVC: C17 - the code is kept in the common subset), C++20, CUDA C++17
+if(MSVC)
+  set(CMAKE_C_STANDARD 17)
+else()
+  set(CMAKE_C_STANDARD 23)
+endif()
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+option(ENABLE_TESTS "Build the unit / differential tests and benchmarks (CTest)" OFF)
 if(USE_INTEGRATED_LIBS)
   set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake/Modules/" ${CMAKE_MODULE_PATH})
 endif()
@@ -176,6 +189,16 @@ set(INSTALL_CMAKE_DIR    "share/darknet"             CACHE PATH "Path where cmak
 
 find_library(MATH_LIBRARY m)
 
+# CUDA/OpenGL interop needs the OpenGL headers; disable it (instead of failing) when absent
+if(ENABLE_CUDA AND ENABLE_CUDA_OPENGL_INTEGRATION)
+  find_package(OpenGL QUIET)
+  find_path(_dn_gl_header NAMES GL/gl.h HINTS ${OPENGL_INCLUDE_DIR})
+  if(NOT OPENGL_FOUND OR NOT _dn_gl_header)
+    message(STATUS "OpenGL (library + GL/gl.h) not found -> ENABLE_CUDA_OPENGL_INTEGRATION=OFF")
+    set(ENABLE_CUDA_OPENGL_INTEGRATION OFF CACHE BOOL "Build darknet with support for running networks straight from OpenGL textures" FORCE)
+  endif()
+endif()
+
 if(ENABLE_CUDA)
   include(CheckLanguage)
   check_language(CUDA)
@@ -184,29 +207,41 @@ if(ENABLE_CUDA)
     message(STATUS "CUDACXX: $ENV{CUDACXX}")
     message(FATAL_ERROR "CUDA not found, please build explicitly with -DENABLE_CUDA=OFF if you do not want CUDA.")
   else()
+    # enable_language(CUDA) initialises CMAKE_CUDA_ARCHITECTURES to the compiler default (e.g. 52),
+    # so remember beforehand whether the user set it.
+    if(DEFINED CMAKE_CUDA_ARCHITECTURES)
+      set(_dn_user_cuda_arch ON)
+    endif()
     enable_language(CUDA)
-    if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS "9.0")
+    if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS "12.8")
       message(STATUS "CUDA_PATH: $ENV{CUDA_PATH}")
       message(STATUS "CUDACXX: $ENV{CUDACXX}")
-      message(FATAL_ERROR "Unsupported CUDA version, please upgrade to CUDA 9+ or disable CUDA with explicitly with -DENABLE_CUDA=OFF")
+      message(FATAL_ERROR "Unsupported CUDA version ${CMAKE_CUDA_COMPILER_VERSION}: this darknet targets CUDA >= 13 and also supports 12.8/12.9 (needed for Blackwell sm_100/sm_120). Disable CUDA with -DENABLE_CUDA=OFF")
     else()
-      if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.23.0" AND NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-        set(CMAKE_CUDA_ARCHITECTURES all-major)
+      # explicit default list. CUDA 13 dropped sm_50..sm_72, so sm_75 (Turing) is the
+      # minimum for both CUDA 12.8/12.9 and 13.x; the last entry also embeds PTX (forward compatible).
+      # Use -DCMAKE_CUDA_ARCHITECTURES=native to build only for the local GPU(s).
+      if(NOT _dn_user_cuda_arch)
+        if(CMAKE_CUDA_COMPILER_VERSION VERSION_GREATER_EQUAL "13.0")
+          set(CMAKE_CUDA_ARCHITECTURES "75-real;80-real;86-real;89-real;90-real;100-real;103-real;110-real;120-real;121-real;121-virtual" CACHE STRING "CUDA architectures" FORCE)
+        else()
+          set(CMAKE_CUDA_ARCHITECTURES "75-real;80-real;86-real;89-real;90-real;100-real;120-real;120-virtual" CACHE STRING "CUDA architectures" FORCE)
+        endif()
       endif()
       message(STATUS "Selected CMAKE_CUDA_ARCHITECTURES: ${CMAKE_CUDA_ARCHITECTURES}")
-      if("all-major" IN_LIST CMAKE_CUDA_ARCHITECTURES OR
-         "all" IN_LIST CMAKE_CUDA_ARCHITECTURES OR
-         70 IN_LIST CMAKE_CUDA_ARCHITECTURES OR
-         72 IN_LIST CMAKE_CUDA_ARCHITECTURES OR
-         75 IN_LIST CMAKE_CUDA_ARCHITECTURES OR
-         80 IN_LIST CMAKE_CUDA_ARCHITECTURES OR
-         86 IN_LIST CMAKE_CUDA_ARCHITECTURES)
-        set(ENABLE_CUDNN_HALF "TRUE" CACHE BOOL "Enable CUDNN Half precision" FORCE)
-        message(STATUS "Your setup supports half precision (CUDA_ARCHITECTURES >= 70)")
-      else()
-        set(ENABLE_CUDNN_HALF "FALSE" CACHE BOOL "Enable CUDNN Half precision" FORCE)
-        message(STATUS "Your setup does not support half precision (it requires CUDA_ARCHITECTURES >= 70)")
+      # half precision (Tensor Cores) needs sm_70+: every architecture this build accepts qualifies.
+      # ENABLE_CUDNN_HALF defaults to ON and is never FORCEd, so the user's choice is kept.
+      set(_dn_min_arch 1000)
+      foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
+        string(REGEX MATCH "^[0-9]+" _n "${_a}")
+        if(_n AND _n LESS _dn_min_arch)
+          set(_dn_min_arch ${_n})
+        endif()
+      endforeach()
+      if(_dn_min_arch LESS 70 AND NOT "native" IN_LIST CMAKE_CUDA_ARCHITECTURES)
+        message(FATAL_ERROR "CUDA architecture ${_dn_min_arch} is not supported (minimum: 75)")
       endif()
+      message(STATUS "ENABLE_CUDNN_HALF: ${ENABLE_CUDNN_HALF}")
     endif()
     if(BUILD_SHARED_LIBS)
       set(CMAKE_CUDA_RUNTIME_LIBRARY "Shared")
@@ -296,12 +331,12 @@ if(CMAKE_COMPILER_IS_GNUCC_OR_CLANG)
     endif()
   endif()
   string(REGEX REPLACE "-O0" "-Og" CMAKE_CXX_FLAGS_DEBUG ${CMAKE_CXX_FLAGS_DEBUG})
-  string(REGEX REPLACE "-O3" "-Ofast" CMAKE_CXX_FLAGS_RELEASE ${CMAKE_CXX_FLAGS_RELEASE})
+  string(REGEX REPLACE "-O3" "-O3 -ffast-math" CMAKE_CXX_FLAGS_RELEASE ${CMAKE_CXX_FLAGS_RELEASE})   # -ffast-math instead of the deprecated -Ofast; NaN tests use dn_float.h
   string(REGEX REPLACE "-O0" "-Og" CMAKE_C_FLAGS_DEBUG ${CMAKE_C_FLAGS_DEBUG})
-  string(REGEX REPLACE "-O3" "-Ofast" CMAKE_C_FLAGS_RELEASE ${CMAKE_C_FLAGS_RELEASE})
+  string(REGEX REPLACE "-O3" "-O3 -ffast-math" CMAKE_C_FLAGS_RELEASE ${CMAKE_C_FLAGS_RELEASE})   # -ffast-math instead of the deprecated -Ofast; NaN tests use dn_float.h
   if(ENABLE_SSE_AND_AVX_FLAGS)
-    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -ffp-contract=fast -mavx -mavx2 -msse3 -msse4.1 -msse4.2 -msse4a")
-    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -ffp-contract=fast -mavx -mavx2 -msse3 -msse4.1 -msse4.2 -msse4a")
+    set(CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -ffp-contract=fast -mavx -mavx2 -msse3 -msse4.1 -msse4.2")   # no -msse4a: it is AMD-only (SIGILL on Intel)
+    set(CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -ffp-contract=fast -mavx -mavx2 -msse3 -msse4.1 -msse4.2")   # no -msse4a: it is AMD-only (SIGILL on Intel)
   endif()
 endif()
 
@@ -359,9 +394,9 @@ if(ENABLE_CUDA)
       set(ADDITIONAL_CXX_FLAGS "${ADDITIONAL_CXX_FLAGS} -DOPENCV")
     endif()
     if(APPLE)
-        set(CUDA_HOST_COMPILER_FLAGS "--compiler-options \" ${ADDITIONAL_CXX_FLAGS} -fPIC -Xpreprocessor -fopenmp -Ofast \"")
+        set(CUDA_HOST_COMPILER_FLAGS "--compiler-options \" ${ADDITIONAL_CXX_FLAGS} -fPIC -Xpreprocessor -fopenmp -O3 -ffast-math \"")
     else()
-        set(CUDA_HOST_COMPILER_FLAGS "--compiler-options \" ${ADDITIONAL_CXX_FLAGS} -fPIC -fopenmp -Ofast \"")
+        set(CUDA_HOST_COMPILER_FLAGS "--compiler-options \" ${ADDITIONAL_CXX_FLAGS} -fPIC -fopenmp -O3 -ffast-math \"")
     endif()
   endif()
 
@@ -400,7 +435,7 @@ configure_file(
 )
 
 #look for all *.h files in src folder
-file(GLOB headers "${CMAKE_CURRENT_LIST_DIR}/src/*.h")
+file(GLOB headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/*.h")
 #add also files in the include folder
 list(APPEND headers
   ${CMAKE_CURRENT_LIST_DIR}/include/darknet.h
@@ -414,11 +449,14 @@ endif()
 #set(exported_headers ${headers})
 
 #look for all *.c files in src folder
-file(GLOB sources "${CMAKE_CURRENT_LIST_DIR}/src/*.c")
+file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/*.c")
 #add also .cpp files
 list(APPEND sources
   ${CMAKE_CURRENT_LIST_DIR}/src/http_stream.cpp
   ${CMAKE_CURRENT_LIST_DIR}/src/image_opencv.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/xv_preproc.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/xv_attn_cudnn.cpp
+  ${CMAKE_CURRENT_LIST_DIR}/src/yolov7_data.cpp
 )
 #remove darknet.c file which is necessary only for the executable, not for the lib
 list(REMOVE_ITEM sources
@@ -442,7 +480,7 @@ if((NOT USE_INTEGRATED_LIBS) AND MSVC)
 endif()
 
 if(ENABLE_CUDA)
-  file(GLOB cuda_sources "${CMAKE_CURRENT_LIST_DIR}/src/*.cu")
+  file(GLOB cuda_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/src/*.cu")
 endif()
 
 if(BUILD_AS_CPP)
@@ -488,8 +526,8 @@ if(MATH_LIBRARY)
   target_link_libraries(kmeansiou PRIVATE ${MATH_LIBRARY})
 endif()
 
-target_include_directories(darknet PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include> $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/src> $<INSTALL_INTERFACE:${INSTALL_INCLUDE_DIR}> $<BUILD_INTERFACE:${Stb_INCLUDE_DIR}>)
-target_include_directories(dark PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include> $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/src> $<INSTALL_INTERFACE:${INSTALL_INCLUDE_DIR}> $<BUILD_INTERFACE:${Stb_INCLUDE_DIR}>)
+target_include_directories(darknet PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include> $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/src> $<INSTALL_INTERFACE:${INSTALL_INCLUDE_DIR}> $<BUILD_INTERFACE:${Stb_INCLUDE_DIR}> $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/3rdparty/cudnn_frontend/include>)
+target_include_directories(dark PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include> $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/src> $<INSTALL_INTERFACE:${INSTALL_INCLUDE_DIR}> $<BUILD_INTERFACE:${Stb_INCLUDE_DIR}> $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/3rdparty/cudnn_frontend/include>)
 target_include_directories(uselib PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include> $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/src> $<INSTALL_INTERFACE:${INSTALL_INCLUDE_DIR}> $<BUILD_INTERFACE:${Stb_INCLUDE_DIR}>)
 
 target_compile_definitions(darknet PRIVATE -DUSE_CMAKE_LIBS)
@@ -587,16 +625,34 @@ endif()
 if(ENABLE_CUDA)
   target_include_directories(darknet PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
   target_include_directories(dark PUBLIC ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
-  target_link_libraries(darknet PRIVATE curand cublas cuda)
-  target_link_libraries(dark PRIVATE curand cublas cuda)
+  # imported targets from FindCUDAToolkit (correct stub/lib paths on Linux and Windows)
+  find_package(CUDAToolkit REQUIRED)
+  target_link_libraries(darknet PRIVATE CUDA::curand CUDA::cublas CUDA::cuda_driver)
+  target_link_libraries(dark PRIVATE CUDA::curand CUDA::cublas CUDA::cuda_driver)
   set_target_properties(dark PROPERTIES CUDA_RESOLVE_DEVICE_SYMBOLS ON)
   target_compile_definitions(darknet PRIVATE -DGPU)
   target_compile_definitions(dark PUBLIC -DGPU)
+  # cuDNN SDPA attention backend (header-only cudnn-frontend): cuDNN and NVRTC are loaded at run time;
+  # NVRTC_INCLUDE_DIR = the directory of nvrtc.h when it is not in the CUDA toolkit include path
+  find_path(NVRTC_INCLUDE_DIR nvrtc.h HINTS ${CUDAToolkit_INCLUDE_DIRS})
+  set(XV_CUDNN_SDPA_SRC ${CMAKE_CURRENT_LIST_DIR}/src/xv_attn_cudnn.cpp)
+  set_source_files_properties(${XV_CUDNN_SDPA_SRC} PROPERTIES COMPILE_DEFINITIONS NV_CUDNN_FRONTEND_USE_DYNAMIC_LOADING)
+  if(NVRTC_INCLUDE_DIR)
+    set_source_files_properties(${XV_CUDNN_SDPA_SRC} PROPERTIES INCLUDE_DIRECTORIES ${NVRTC_INCLUDE_DIR})
+  endif()
+  if(NOT MSVC)
+    set_source_files_properties(${XV_CUDNN_SDPA_SRC} PROPERTIES COMPILE_OPTIONS "-Wno-unused-variable;-Wno-unused-function")
+  endif()
 endif()
 
 if(ENABLE_CUDA_OPENGL_INTEGRATION)
   target_compile_definitions(darknet PRIVATE -DCUDA_OPENGL_INTEGRATION)
   target_compile_definitions(dark PUBLIC -DCUDA_OPENGL_INTEGRATION)
+  # use the OpenGL that was found (not only /usr/include)
+  if(OPENGL_INCLUDE_DIR)
+    target_include_directories(darknet PRIVATE ${OPENGL_INCLUDE_DIR})
+    target_include_directories(dark PUBLIC ${OPENGL_INCLUDE_DIR})
+  endif()
 endif()
 
 if(USE_INTEGRATED_LIBS AND WIN32)
@@ -734,4 +790,10 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/vcpkg.json)
   endif()
 
   include(CPack)
+endif()
+
+# tests and benchmarks (ctest)
+if(ENABLE_TESTS)
+  enable_testing()
+  add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/tests ${CMAKE_CURRENT_BINARY_DIR}/tests)
 endif()

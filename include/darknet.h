@@ -104,7 +104,8 @@ typedef struct tree {
 
 // activations.h
 typedef enum {
-    LOGISTIC, RELU, RELU6, RELIE, LINEAR, RAMP, TANH, PLSE, REVLEAKY, LEAKY, ELU, LOGGY, STAIR, HARDTAN, LHTAN, SELU, GELU, SWISH, MISH, HARD_MISH, NORM_CHAN, NORM_CHAN_SOFTMAX, NORM_CHAN_SOFTMAX_MAXVAL
+    LOGISTIC, RELU, RELU6, RELIE, LINEAR, RAMP, TANH, PLSE, REVLEAKY, LEAKY, ELU, LOGGY, STAIR, HARDTAN, LHTAN, SELU, GELU, SWISH, MISH, HARD_MISH, NORM_CHAN, NORM_CHAN_SOFTMAX, NORM_CHAN_SOFTMAX_MAXVAL,
+    GELU_ERF, HARD_SWISH, HARD_SIGMOID   /* exact (erf) GELU, x * relu6(x + 3) / 6, relu6(x + 3) / 6 */
 }ACTIVATION;
 
 // parser.h
@@ -193,7 +194,11 @@ typedef enum {
     EMPTY,
     BLANK,
     CONTRASTIVE,
-    IMPLICIT
+    IMPLICIT,
+    SPACE_TO_DEPTH,     // YOLOv7 ReOrg
+    YOLO_AF,            // YOLOv9 anchor-free DDetect level (DFL box + class scores, TAL loss)
+    XV_ATTENTION,       // [attention] scaled dot-product attention (src/xv_attention_layer.c)
+    XV_OP               // [xv_matmul] [xv_softmax] [xv_reduce] [xv_norm] [xv_moe] (src/xv_ops_layer.c)
 } LAYER_TYPE;
 
 // layer.h
@@ -268,6 +273,41 @@ struct layer {
     int flip;
     int index;
     int scale_wh;
+    float bn_eps, bn_momentum;   /* batch-norm epsilon / running-average factor (0 = 1e-5 / 0.01) */
+    double *syncbn_gpu;          /* SyncBN per-channel scratch (6 * out_c doubles, DDP with sync_bn=1) */
+    int ota;                /* [yolo] loss=ota (YOLOv7 OTA / AuxOTA, see src/yolo_ota.c) */
+    float ota_box, ota_obj, ota_cls, ota_balance, ota_anchor_t, ota_aux_weight;
+    int ota_topk;
+    int yolo_aux;           /* [yolo] aux=1 auxiliary (training-only) head, never outputs detections */
+    /* [yolo_af] (YOLOv9 DDetect / DualDDetect level, src/yolo_af_layer.c, loss src/yolo_tal.c) */
+    int reg_max;            /* DFL bins per box side (16); 1: the box branch outputs the 4 distances (YOLO26, YOLOv6-N/S) */
+    void *xv_ext;           /* per-type parameters of the xv_* layers ([attention]: xv_attn) */
+    int xv_topk;            /* NMS-free output (YOLOv10 / YOLO26 one2one, DETR): the K highest (box, class) pairs, no NMS */
+    int tal;                /* loss=tal: TaskAlignedAssigner + BCE / CIoU / DFL over all [yolo_af] layers of the network */
+    int tal_topk;
+    float tal_alpha, tal_beta, tal_box, tal_cls, tal_dfl, tal_aux_weight;
+    int af_silence_input;   /* [silence] as layer 0: copies the network input (YOLOv9 PGI branch starts at the image) */
+    int scale_add;          /* [scale_channels] op=add (YOLOv7 ImplicitA: out = from + c) */
+    int repopt;             /* RepOpt conv (training-time grad multiplier, src/yolov7_optim.c) */
+    float repopt_alpha, repopt_beta;   /* constant scales of the emulated 3x3 / 1x1 branches */
+    /* re-parameterised conv kernels (src/conv_wgen.c): the kernel W is generated from parameter tensors
+       before every forward and dL/dW is mapped back to them before every optimizer step */
+    int wgen;               /* 0, DN_WGEN_OREPA (YOLOv7 OREPA_3x3_RepConv), DN_WGEN_REFCONV (RefConv, frozen basis) */
+    int wgen_nt;            /* number of tensors */
+    size_t wgen_n[8];
+    float *wgen_p[8], *wgen_g[8];            /* host parameters / gradient accumulators (darknet sign) */
+    float *wgen_p_gpu[8], *wgen_g_gpu[8];
+    float *wgen_c_gpu, *wgen_c;              /* constants (OREPA frequency prior) */
+    float *wgen_s_gpu;                       /* GPU scratch */
+    size_t wgen_s_n;
+    int *wgen_valid;        /* heap flag: weights / weights_gpu hold the kernel of the current parameters */
+    int kmask;              /* kernel position mask (bit y*size+x; PBConv small-kernel branch), 0 = none */
+    int nobias;             /* bias=0 - conv without bias (kept at 0, not optimised) */
+    size_t gpu_out_cap;     /* elements allocated for the conv's batch x outputs GPU buffers (resize grows them) */
+    float *out16_gpu;       /* DARKNET_FP16_SHARE - FP16 copy of the output for FP16-path conv consumers */
+    size_t out16_cap;       /* halves allocated */
+    int out16_want;         /* a consumer asked for the FP16 copy */
+    int out16_pass;         /* forward pass (dn_fwd_pass) whose output the copy holds */
     int binary;
     int xnor;
     int peephole;
@@ -457,6 +497,7 @@ struct layer {
     float * activation_input;
     int delta_pinned;
     int output_pinned;
+    size_t pinned_n;    /* elements allocated in the pinned output / delta buffers ([yolo] resize keeps them when large enough) */
     float * loss;
     float * squared;
     float * norms;
@@ -506,6 +547,13 @@ struct layer {
     float *dc_cpu;
 
     float *binary_input;
+    float *input_antialiasing;      // CPU copy of the pre-blur output (antialiasing backward)
+    float *weight_deform;           // CPU buffer for deform-convolution weight updates
+    float upd_loss_scale;           // net.loss_scale passed to the CPU update functions (0 -> 1)
+    float *last_prev_state_cpu;     // conv_lstm CPU state carried across subdivisions (sequence), as the GPU
+    float *last_prev_cell_cpu;
+    float *bottelneck_hi_cpu;       // conv_lstm CPU bottleneck buffers (same names as the GPU ones)
+    float *bottelneck_delta_cpu;
     uint32_t *bin_re_packed_input;
     char *t_bit_input;
 
@@ -701,6 +749,46 @@ typedef enum {
 } learning_rate_policy;
 
 // network.h
+/* official YOLOv7 training augmentation (src/yolov7_data.cpp), [net] yolov7_aug=1 */
+typedef struct v7aug_params {
+    int enable, workers;
+    float mosaic, mosaic9, mixup, paste_in, copy_paste;
+    float degrees, translate, scale, shear, perspective;
+    float hsv_h, hsv_s, hsv_v, flipud, fliplr;
+    char *cache;            /* aug_cache=<file>: decoded + resized training images (load_image), see yolov7_data.cpp */
+    int v9;                 /* aug_style=yolov9: the YOLOv9 (YOLOv5-style) utils/dataloaders.py + augmentations.py differences */
+    int albumentations;     /* aug_albumentations=1: Blur / MedianBlur / ToGray / CLAHE (p=0.01 each, YOLOv9 Albumentations) */
+    int close_mosaic;       /* close_mosaic=N: mosaic (and mixup) off for the last N epochs (YOLOv9 --close-mosaic) */
+    volatile int mosaic_closed;   /* set by train_detector at epoch epochs - close_mosaic */
+} v7aug_params;
+
+/* official YOLOv7 optimiser / schedule / EMA (src/yolov7_optim.c), [net] v7_optimizer=1 */
+typedef struct v7opt_params {
+    int enable, epochs, nbs, ema, warmup_min, save_every, lr_lag;
+    int test_every, test_batch, test_infer_batch;   /* per-epoch test (official train.py: every epoch, EMA, batch 2 x per-GPU) */
+    int lr_linear;          /* v7_lr_schedule=linear: lf = (1 - e / epochs) (1 - lrf) + lrf (YOLOv9 default); cosine otherwise */
+    int accumulate_since;   /* v7_accumulate=since: step when ni - last_opt_step >= accumulate (YOLOv9); mod: ni % accumulate == 0 (YOLOv7) */
+    float clip_grad;        /* v7_clip_grad=N: torch.nn.utils.clip_grad_norm_(max_norm=N) before the step (YOLOv9: 10); 0 off */
+    float lrf, momentum, warmup_epochs, warmup_momentum, warmup_bias_lr, ema_decay, ema_tau, test_nms;
+} v7opt_params;
+struct v7opt_state;
+struct dn_ddp;
+
+/* evaluation / inference preprocessing of the converted model families ([net] xv_* keys; src/xv_preproc.cpp) */
+typedef struct xv_preproc {
+    int mode;            /* 0 letterbox (YOLO families), 1 stretch to the network size (DETR families) */
+    int first_ceil;      /* letterbox, first resize of the long side to the image size: 0 int() (v5 / v6 / v7), 1 min(ceil(), size) (ultralytics) */
+    int first_interp;    /* 0 INTER_AREA when shrinking else INTER_LINEAR (v5 / v6 / v7), 1 INTER_LINEAR (ultralytics) */
+    int shrink;          /* YOLOv6 shrink_size: the first resize targets image size - shrink */
+    int square;          /* letterbox to the network size for every image (YOLOv6 eval), no rect batch shapes */
+    int stretch_interp;  /* stretch: 0 cv INTER_LINEAR, 1 cv INTER_CUBIC (Paddle), 2 PIL bilinear with antialias (torchvision on PIL), 3 torch bilinear (no antialias) */
+    int gain_xy;         /* box rescale: 0 x and y divided by the height gain (v5 / v7 / ultralytics), 1 separate x / y gains (v6, stretch) */
+    int int_pad;         /* box rescale: 1 integer pads (left, top) (ultralytics, v6), 0 float (dw, dh) (v5 / v7) */
+    int norm;            /* 1: (x - mean) / std after /255 */
+    float mean[3], std[3];
+    int class_map;       /* COCO json category ids: 0 the 80-class map, 1 class index = category id (RF-DETR 91 logits) */
+} xv_preproc;
+
 typedef struct network {
     int n;
     int batch;
@@ -716,6 +804,12 @@ typedef struct network {
     float ema_alpha;
     int *cur_iteration;
     float loss_scale;
+    /* mixed-precision training (dynamic loss scaling), [net] mixed_precision=1 */
+    int mixed_precision;            // 1: dynamic loss scale (halve on overflow + skip update, grow every interval)
+    int mixed_precision_start;      // first iteration that uses FP16 tensor cores in training (default 3*burn_in+1)
+    int loss_scale_growth_interval; // successful updates before the scale is doubled (default 1000)
+    float *loss_scale_state;        // [0] current scale [1] good steps [2] overflows (shared by network copies)
+    int *nonfinite_flag_gpu;        // device flag for the gradient overflow check
     int *t;
     float epoch;
     int subdivisions;
@@ -778,6 +872,14 @@ typedef struct network {
     int contrastive;
     int contrastive_jit_flip;
     int contrastive_color;
+    v7aug_params v7aug;
+    float bn_eps, bn_momentum;   /* [net] bn_eps / bn_momentum (PyTorch BatchNorm2d eps / momentum) */
+    xv_preproc xv;               /* preprocessing of the converted families */
+    void *xv_trt;                /* attached TensorRT engine (src/xv_trt.cpp, detector valid -trt) */
+    v7opt_params v7opt;
+    struct v7opt_state *v7state;
+    struct dn_ddp *ddp;          /* multi-GPU data parallel (src/ddp.c); NULL = single GPU */
+    int sync_bn;                 /* [net] sync_bn=1 - batch statistics over all DDP ranks */
     int unsupervised;
     float angle;
     float aspect;
@@ -835,6 +937,12 @@ typedef struct network {
     int dynamic_minibatch;
     size_t workspace_size_limit;
 } network;
+
+/* effective loss scale (mixed precision); 1 when unset (e.g. a zero-initialised network_state.net) */
+static inline float dn_loss_scale(const network *net) { return net->loss_scale > 0 ? net->loss_scale : 1.f; }
+/* batch-norm epsilon / running-average factor of a layer (darknet defaults 1e-5 / 0.01 when unset) */
+static inline float dn_bn_eps(const layer *l) { return l->bn_eps > 0 ? l->bn_eps : .00001f; }
+static inline float dn_bn_momentum(const layer *l) { return l->bn_momentum > 0 ? l->bn_momentum : .01f; }
 
 // network.h
 typedef struct network_state {
@@ -936,7 +1044,7 @@ typedef struct data {
 
 // data.h
 typedef enum {
-    CLASSIFICATION_DATA, DETECTION_DATA, CAPTCHA_DATA, REGION_DATA, IMAGE_DATA, COMPARE_DATA, WRITING_DATA, SWAG_DATA, TAG_DATA, OLD_CLASSIFICATION_DATA, STUDY_DATA, DET_DATA, SUPER_DATA, LETTERBOX_DATA, REGRESSION_DATA, SEGMENTATION_DATA, INSTANCE_DATA, ISEG_DATA
+    CLASSIFICATION_DATA, DETECTION_DATA, CAPTCHA_DATA, REGION_DATA, IMAGE_DATA, COMPARE_DATA, WRITING_DATA, SWAG_DATA, TAG_DATA, OLD_CLASSIFICATION_DATA, STUDY_DATA, DET_DATA, SUPER_DATA, LETTERBOX_DATA, REGRESSION_DATA, SEGMENTATION_DATA, INSTANCE_DATA, ISEG_DATA, YOLOV7_DATA
 } data_type;
 
 // data.h
@@ -989,6 +1097,8 @@ typedef struct load_args {
     image *resized;
     data_type type;
     tree *hierarchy;
+    const v7aug_params *v7;   /* YOLOV7_DATA */
+    void *v7_shared;          /* YOLOV7_DATA batch shared by all loader threads (load_threads) */
 } load_args;
 
 // data.h

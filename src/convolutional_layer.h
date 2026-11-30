@@ -12,6 +12,17 @@ typedef layer convolutional_layer;
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* the GPU bit-packed XNOR inference path (calculate_binary_weights -> align_bit_weights_gpu,
+   gemm_nn_custom_bin_mean_transposed_gpu) returns wrong counts (checked against an exact XNOR reference),
+   and the CPU bit path counts padded pixels as -1 instead of the 0 used in training. Both inference paths
+   therefore use the float binarized computation (= training, CPU == GPU) unless darknet is built with
+   -DDARKNET_XNOR_BITPACK (bit-packed paths). */
+#ifdef DARKNET_XNOR_BITPACK
+#define DN_XNOR_BITPACK 1
+#else
+#define DN_XNOR_BITPACK 0
+#endif
 #ifdef GPU
 void forward_convolutional_layer_gpu(convolutional_layer layer, network_state state);
 void backward_convolutional_layer_gpu(convolutional_layer layer, network_state state);

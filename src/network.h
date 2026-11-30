@@ -104,6 +104,7 @@ typedef struct network_state {
 
 #ifdef GPU
 float train_networks(network *nets, int n, data d, int interval);
+float train_networks_ddp(network *nets, int n, data d);
 void sync_nets(network *nets, int n, int interval);
 float train_network_datum_gpu(network net, float *x, float *y);
 float *network_predict_gpu(network net, float *input);
@@ -114,6 +115,8 @@ float *get_network_output_gpu(network net);
 void forward_network_gpu(network net, network_state state);
 void backward_network_gpu(network net, network_state state);
 void update_network_gpu(network net);
+void update_network_gpu_mixed_precision(network net);
+int network_gradients_nonfinite_gpu(network net);   /* dynamic loss scaling */
 void forward_backward_network_gpu(network net, float *x, float *y);
 #endif
 
@@ -157,6 +160,9 @@ void print_network(network net);
 void visualize_network(network net);
 int resize_network(network *net, int w, int h);
 //LIB_API void set_batch_network(network *net, int b);
+/* per-image boxes of a batched forward (rect validation) */
+detection *make_network_boxes_batch(network *net, float thresh, int *num, int batch);
+void fill_network_boxes_batch(network *net, int w, int h, float thresh, float hier, int *map, int relative, detection *dets, int letter, int batch);
 int get_network_input_size(network net);
 float get_network_cost(network net);
 //LIB_API layer* get_network_layer(network* net, int i);

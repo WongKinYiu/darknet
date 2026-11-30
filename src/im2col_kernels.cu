@@ -9,6 +9,15 @@
 #include <stdio.h>
 #include <assert.h>
 
+/* CUDA 13 deprecates ulonglong4 in favour of explicitly aligned ulonglong4_16a (same 16-byte layout) */
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 13000
+typedef ulonglong4_16a dn_ulonglong4;
+#define dn_make_ulonglong4 make_ulonglong4_16a
+#else
+typedef ulonglong4 dn_ulonglong4;
+#define dn_make_ulonglong4 make_ulonglong4
+#endif
+
 
 template<typename T1, typename T2>
 __device__ inline T1 __shfl_custom(T1 val, T2 lane) {
@@ -229,7 +238,7 @@ __global__ void im2col_align_bin_gpu_kernel(const int n, const float* data_im,
     float *data_col, const int bit_align)
 {
     //__shared__ float tmp_s[1];
-    //__shared__ ulonglong4 tmp256_s[1];
+    //__shared__ dn_ulonglong4 tmp256_s[1];
 
 
     //#define SHRED_VALS ((BLOCK / 169) * )
@@ -970,8 +979,8 @@ __device__ __host__ static inline uint4 xnor_int128(uint4 a, uint4 b) {
     return res;
 }
 
-__device__ __host__ static inline ulonglong4 xnor_int256(ulonglong4 a, ulonglong4 b) {
-    ulonglong4 res;
+__device__ __host__ static inline dn_ulonglong4 xnor_int256(dn_ulonglong4 a, dn_ulonglong4 b) {
+    dn_ulonglong4 res;
     res.w = ~(a.w^b.w);
     res.x = ~(a.x^b.x);
     res.y = ~(a.y^b.y);
@@ -1002,8 +1011,8 @@ __device__ __host__ static inline uint4 xor_int128(uint4 a, uint4 b) {
     return res;
 }
 */
-__device__ __host__ static inline ulonglong4 xor_int256(ulonglong4 a, ulonglong4 b) {
-    ulonglong4 res;
+__device__ __host__ static inline dn_ulonglong4 xor_int256(dn_ulonglong4 a, dn_ulonglong4 b) {
+    dn_ulonglong4 res;
     res.w = (a.w^b.w);
     res.x = (a.x^b.x);
     res.y = (a.y^b.y);
@@ -1012,7 +1021,7 @@ __device__ __host__ static inline ulonglong4 xor_int256(ulonglong4 a, ulonglong4
 }
 
 /*
-__device__ static inline int popcnt_256(ulonglong4 a) {
+__device__ static inline int popcnt_256(dn_ulonglong4 a) {
     return __popcll(a.w) + __popcll(a.x) + __popcll(a.y) + __popcll(a.z);
 }
 
@@ -1084,7 +1093,7 @@ __global__ void gemm_nn_custom_bin_mean_transposed_gpu_kernel(int M, int N, int 
         int k;
         for (int k = threadIdx.x * 256; k < shared_size; k += blockDim.x * 256) {
             int x = start_j*ldb + k;
-            if (x < (N*ldb)) *((ulonglong4 *)(B_s + k / 8)) = *((ulonglong4 *)(B + x / 8));
+            if (x < (N*ldb)) *((dn_ulonglong4 *)(B_s + k / 8)) = *((dn_ulonglong4 *)(B + x / 8));
         }
 
         ////if (j_cur < N && (index % M == 0 || threadIdx.x == 0)) {
@@ -1124,10 +1133,10 @@ __global__ void gemm_nn_custom_bin_mean_transposed_gpu_kernel(int M, int N, int 
                 int count = 0;
                 int k = 0;
                 for (k = 0; k < K; k += bit_step) {   // l.size*l.size*l.c - one filter size [27 - 144 - 9216]
-                    ulonglong4 a_bit256 = *((ulonglong4 *)(A + (i*lda + k) / 8));    // weights
-                    //ulonglong4 b_bit256 = *((ulonglong4 *)(B + (j*ldb + k) / 8));
-                    ulonglong4 b_bit256 = *((ulonglong4 *)(B_s + (local_j*ldb + k) / 8));    // input
-                    ulonglong4 c_bit256 = xnor_int256(a_bit256, b_bit256);
+                    dn_ulonglong4 a_bit256 = *((dn_ulonglong4 *)(A + (i*lda + k) / 8));    // weights
+                    //dn_ulonglong4 b_bit256 = *((dn_ulonglong4 *)(B + (j*ldb + k) / 8));
+                    dn_ulonglong4 b_bit256 = *((dn_ulonglong4 *)(B_s + (local_j*ldb + k) / 8));    // input
+                    dn_ulonglong4 c_bit256 = xnor_int256(a_bit256, b_bit256);
 
                     count += __popcll(c_bit256.w) + __popcll(c_bit256.x) +
                         __popcll(c_bit256.y) + __popcll(c_bit256.z);
@@ -1606,7 +1615,7 @@ __global__ void gemm_nn_custom_bin_mean_transposed_gpu_kernel(int M, int N, int 
 #ifdef NOT_USED
             // 32 thread X 256 bit = 8192 bit
             for (; k < (K - 8192); k += 8192) {   // l.size*l.size*l.c - one filter size [27 - 9216]
-                ulonglong4 c_bit256;
+                dn_ulonglong4 c_bit256;
 
                 //int64_t A_cur_index = (i*lda + k) / 8;
                 int64_t A_cur_index = (local_i*lda + k) / 8;
@@ -1621,9 +1630,9 @@ __global__ void gemm_nn_custom_bin_mean_transposed_gpu_kernel(int M, int N, int 
                     const int64_t B_i = __shfl_custom(B_cur_index, t) + 32 * lane_id;
 
                     {
-                        //ulonglong4 a_bit256 = *((ulonglong4 *)(A + A_i));    // weights
-                        ulonglong4 a_bit256 = *((ulonglong4 *)(A_s + A_i));    // weights
-                        ulonglong4 b_bit256 = *((ulonglong4 *)(B + B_i));    // input
+                        //dn_ulonglong4 a_bit256 = *((dn_ulonglong4 *)(A + A_i));    // weights
+                        dn_ulonglong4 a_bit256 = *((dn_ulonglong4 *)(A_s + A_i));    // weights
+                        dn_ulonglong4 b_bit256 = *((dn_ulonglong4 *)(B + B_i));    // input
                         c_bit256 = xor_int256(a_bit256, b_bit256);
                         int tmp_count = __popcll(c_bit256.w) + __popcll(c_bit256.x) +
                             __popcll(c_bit256.y) + __popcll(c_bit256.z);
@@ -1705,10 +1714,10 @@ __global__ void gemm_nn_custom_bin_mean_transposed_gpu_kernel(int M, int N, int 
 //#ifdef NOT_USED
                 // 8%
                 for (; k < K; k += 256) {   // l.size*l.size*l.c - one filter size [27 - 144 - 9216]
-                    //ulonglong4 a_bit256 = *((ulonglong4 *)(A + (i*lda + k) / 8));    // weights
-                    ulonglong4 a_bit256 = *((ulonglong4 *)(A_s + (local_i*lda + k) / 8));    // weights
-                    ulonglong4 b_bit256 = *((ulonglong4 *)(B + (j*ldb + k) / 8));    // input
-                    ulonglong4 c_bit256 = xor_int256(a_bit256, b_bit256);
+                    //dn_ulonglong4 a_bit256 = *((dn_ulonglong4 *)(A + (i*lda + k) / 8));    // weights
+                    dn_ulonglong4 a_bit256 = *((dn_ulonglong4 *)(A_s + (local_i*lda + k) / 8));    // weights
+                    dn_ulonglong4 b_bit256 = *((dn_ulonglong4 *)(B + (j*ldb + k) / 8));    // input
+                    dn_ulonglong4 c_bit256 = xor_int256(a_bit256, b_bit256);
 
                     count += __popcll(c_bit256.w) + __popcll(c_bit256.x) +
                         __popcll(c_bit256.y) + __popcll(c_bit256.z);
@@ -2277,8 +2286,9 @@ void im2col_gpu_ext(const float* data_im, const int channels,
         (dilation_w * (kernel_w - 1) + 1)) / stride_w + 1;
     int num_kernels = channels * height_col * width_col;
     // NOLINT_NEXT_LINE(whitespace/operators)
+    /* launch on darknet's (non-blocking) stream, not the legacy default stream */
     im2col_gpu_kernel_ext <<<CAFFE_GET_BLOCKS(num_kernels),
-        CAFFE_CUDA_NUM_THREADS >>>(
+        CAFFE_CUDA_NUM_THREADS, 0, get_cuda_stream() >>>(
             num_kernels, data_im, height, width, kernel_h, kernel_w, pad_h,
             pad_w, stride_h, stride_w, dilation_h, dilation_w, height_col,
             width_col, data_col);

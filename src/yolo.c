@@ -305,7 +305,7 @@ void test_yolo(char *cfgfile, char *weightfile, char *filename, float thresh)
     }
     while(1){
         if(filename){
-            strncpy(input, filename, 256);
+            snprintf(input, 256, "%s", filename);   /* NUL-terminated even for long names (unlike strncpy) */
         } else {
             printf("Enter Image Path: ");
             fflush(stdout);

@@ -1,3 +1,4 @@
+#include "dn_float.h"
 #include "image_opencv.h"
 #include <iostream>
 
@@ -65,8 +66,9 @@ using std::endl;
 
 #include "http_stream.h"
 
+/* C++ API only (OpenCV 4.x and 5.x); the C API (cvScalar, CV_CAP_PROP_*, ...) was removed in 5.0 */
 #ifndef CV_RGB
-#define CV_RGB(r, g, b) cvScalar( (b), (g), (r), 0 )
+#define CV_RGB(r, g, b) cv::Scalar( (b), (g), (r), 0 )
 #endif
 
 #ifndef CV_FILLED
@@ -165,6 +167,44 @@ extern "C" image load_image_cv(char *filename, int channels)
     return mat_to_image(mat);
 }
 // ----------------------------------------
+
+extern "C" int image_wh_cv(const char *path, int *w, int *h)
+{
+    cv::Mat m = cv::imread(path, cv::IMREAD_COLOR);
+    if (m.empty()) return 0;
+    *w = m.cols; *h = m.rows;
+    return 1;
+}
+
+extern "C" image load_image_letterbox_yolov7(const char *path, int img_size, int out_w, int out_h, float *gain, float *padw, float *padh, int *w0, int *h0)
+{
+    cv::Mat img = cv::imread(path, cv::IMREAD_COLOR);     // BGR
+    if (img.empty()) error("load_image_letterbox_yolov7: cannot read image", DARKNET_LOC);
+    *w0 = img.cols; *h0 = img.rows;
+    const double r = (double)img_size / std::max(img.cols, img.rows);
+    if (r != 1) {                                          // load_image(): INTER_AREA when shrinking (no augment)
+        cv::Mat t;
+        cv::resize(img, t, cv::Size((int)(img.cols * r), (int)(img.rows * r)), 0, 0, r < 1 ? cv::INTER_AREA : cv::INTER_LINEAR);
+        img = t;
+    }
+    *gain = (float)img.rows / *h0;                         // scale_coords uses ratio_pad[0][0] = h / h0 for x and y
+    const double r2 = std::min(std::min((double)out_h / img.rows, (double)out_w / img.cols), 1.0);   // scaleup=False
+    const int nw = (int)std::lround(img.cols * r2), nh = (int)std::lround(img.rows * r2);
+    const double dw = (out_w - nw) / 2.0, dh = (out_h - nh) / 2.0;
+    if (nw != img.cols || nh != img.rows) {
+        cv::Mat t;
+        cv::resize(img, t, cv::Size(nw, nh), 0, 0, cv::INTER_LINEAR);
+        img = t;
+        *gain *= (float)r2;
+    }
+    const int top = (int)std::lround(dh - 0.1), bottom = (int)std::lround(dh + 0.1);
+    const int left = (int)std::lround(dw - 0.1), right = (int)std::lround(dw + 0.1);
+    cv::Mat out;
+    cv::copyMakeBorder(img, out, top, bottom, left, right, cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
+    cv::cvtColor(out, out, cv::COLOR_BGR2RGB);
+    *padw = (float)dw; *padh = (float)dh;
+    return mat_to_image(out);
+}
 
 extern "C" image load_image_resize(char *filename, int w, int h, int c, image *im)
 {
@@ -359,7 +399,7 @@ extern "C" void create_window_cv(char const* window_name, int full_screen, int w
     try {
         int window_type = cv::WINDOW_NORMAL;
 #ifdef CV_VERSION_EPOCH // OpenCV 2.x
-        if (full_screen) window_type = CV_WINDOW_FULLSCREEN;
+        if (full_screen) window_type = cv::WINDOW_FULLSCREEN;
 #else
         if (full_screen) window_type = cv::WINDOW_FULLSCREEN;
 #endif
@@ -430,7 +470,7 @@ extern "C" void make_window(char *name, int w, int h, int fullscreen)
         cv::namedWindow(name, cv::WINDOW_NORMAL);
         if (fullscreen) {
 #ifdef CV_VERSION_EPOCH // OpenCV 2.x
-            cv::setWindowProperty(name, cv::WND_PROP_FULLSCREEN, CV_WINDOW_FULLSCREEN);
+            cv::setWindowProperty(name, cv::WND_PROP_FULLSCREEN, cv::WINDOW_FULLSCREEN);
 #else
             cv::setWindowProperty(name, cv::WND_PROP_FULLSCREEN, cv::WINDOW_FULLSCREEN);
 #endif
@@ -446,7 +486,7 @@ extern "C" void make_window(char *name, int w, int h, int fullscreen)
 }
 // ----------------------------------------
 
-static float get_pixel(image m, int x, int y, int c)
+static inline float get_pixel(image m, int x, int y, int c)
 {
     assert(x < m.w && y < m.h && c < m.c);
     return m.data[c*m.h*m.w + y*m.w + x];
@@ -505,7 +545,7 @@ extern "C" write_cv *create_video_writer(char *out_filename, char c1, char c2, c
     try {
     cv::VideoWriter * output_video_writer =
 #ifdef CV_VERSION_EPOCH
-        new cv::VideoWriter(out_filename, CV_FOURCC(c1, c2, c3, c4), fps, cv::Size(width, height), is_color);
+        new cv::VideoWriter(out_filename, cv::VideoWriter::fourcc(c1, c2, c3, c4), fps, cv::Size(width, height), is_color);
 #else
         new cv::VideoWriter(out_filename, cv::VideoWriter::fourcc(c1, c2, c3, c4), fps, cv::Size(width, height), is_color);
 #endif
@@ -556,9 +596,10 @@ extern "C" void *open_video_stream(const char *f, int c, int w, int h, int fps)
     if(f) cap = new VideoCapture(f);
     else cap = new VideoCapture(c);
     if(!cap->isOpened()) return 0;
-    if(w) cap->set(CV_CAP_PROP_FRAME_WIDTH, w);
-    if(h) cap->set(CV_CAP_PROP_FRAME_HEIGHT, w);
-    if(fps) cap->set(CV_CAP_PROP_FPS, w);
+
+    if(w) cap->set(cv::CAP_PROP_FRAME_WIDTH, w);
+    if(h) cap->set(cv::CAP_PROP_FRAME_HEIGHT, h);
+    if(fps) cap->set(cv::CAP_PROP_FPS, fps);
     return (void *) cap;
 }
 
@@ -604,8 +645,8 @@ extern "C" cap_cv* get_capture_webcam(int index)
     cv::VideoCapture* cap = NULL;
     try {
         cap = new cv::VideoCapture(index);
-        //cap->set(CV_CAP_PROP_FRAME_WIDTH, 1280);
-        //cap->set(CV_CAP_PROP_FRAME_HEIGHT, 960);
+        //cap->set(cv::CAP_PROP_FRAME_WIDTH, 1280);
+        //cap->set(cv::CAP_PROP_FRAME_HEIGHT, 960);
     }
     catch (...) {
         cerr << " OpenCV exception: Web-camera " << index << " can't be opened! \n";
@@ -655,7 +696,7 @@ extern "C" int get_stream_fps_cpp_cv(cap_cv *cap)
 #ifndef CV_VERSION_EPOCH    // OpenCV 3.x
         fps = cpp_cap.get(cv::CAP_PROP_FPS);
 #else                        // OpenCV 2.x
-        fps = cpp_cap.get(CV_CAP_PROP_FPS);
+        fps = cpp_cap.get(cv::CAP_PROP_FPS);
 #endif
     }
     catch (...) {
@@ -685,7 +726,7 @@ extern "C" double get_capture_frame_count_cv(cap_cv *cap)
 #ifndef CV_VERSION_EPOCH    // OpenCV 3.x
         return cpp_cap.get(cv::CAP_PROP_FRAME_COUNT);
 #else                        // OpenCV 2.x
-        return cpp_cap.get(CV_CAP_PROP_FRAME_COUNT);
+        return cpp_cap.get(cv::CAP_PROP_FRAME_COUNT);
 #endif
     }
     catch (...) {
@@ -715,7 +756,7 @@ extern "C" int set_capture_position_frame_cv(cap_cv *cap, int index)
 #ifndef CV_VERSION_EPOCH    // OpenCV 3.x
         return cpp_cap.set(cv::CAP_PROP_POS_FRAMES, index);
 #else                        // OpenCV 2.x
-        return cpp_cap.set(CV_CAP_PROP_POS_FRAMES, index);
+        return cpp_cap.set(cv::CAP_PROP_POS_FRAMES, index);
 #endif
     }
     catch (...) {
@@ -901,6 +942,7 @@ extern "C" void draw_detections_cv_v3(mat_cv* mat, detection *dets, int num, flo
         int i, j;
         if (!show_img) return;
         static int frame_id = 0;
+        (void)frame_id;   /* -Wunused */
         frame_id++;
 
         for (i = 0; i < num; ++i) {
@@ -943,6 +985,7 @@ extern "C" void draw_detections_cv_v3(mat_cv* mat, detection *dets, int num, flo
                 float green = get_color(1, offset, classes);
                 float blue = get_color(0, offset, classes);
                 float rgb[3];
+                (void)rgb;   /* -Wunused */
 
                 //width = prob*20+2;
 
@@ -950,10 +993,10 @@ extern "C" void draw_detections_cv_v3(mat_cv* mat, detection *dets, int num, flo
                 rgb[1] = green;
                 rgb[2] = blue;
                 box b = dets[i].bbox;
-                if (std::isnan(b.w) || std::isinf(b.w)) b.w = 0.5;
-                if (std::isnan(b.h) || std::isinf(b.h)) b.h = 0.5;
-                if (std::isnan(b.x) || std::isinf(b.x)) b.x = 0.5;
-                if (std::isnan(b.y) || std::isinf(b.y)) b.y = 0.5;
+                if (dn_isnan(b.w) || dn_isinf(b.w)) b.w = 0.5;
+                if (dn_isnan(b.h) || dn_isinf(b.h)) b.h = 0.5;
+                if (dn_isnan(b.x) || dn_isinf(b.x)) b.x = 0.5;
+                if (dn_isnan(b.y) || dn_isinf(b.y)) b.y = 0.5;
                 b.w = (b.w < 1) ? b.w : 1;
                 b.h = (b.h < 1) ? b.h : 1;
                 b.x = (b.x < 1) ? b.x : 1;
@@ -1417,17 +1460,21 @@ extern "C" void cv_draw_object(image sized, float *truth_cpu, int max_boxes, int
     int it_trackbar_value = 200;
     std::string const it_trackbar_name = "iterations";
     int it_tb_res = cv::createTrackbar(it_trackbar_name, window_name, &it_trackbar_value, 1000);
+    (void)it_tb_res;   /* -Wunused */
 
     int lr_trackbar_value = 10;
     std::string const lr_trackbar_name = "learning_rate exp";
     int lr_tb_res = cv::createTrackbar(lr_trackbar_name, window_name, &lr_trackbar_value, 20);
+    (void)lr_tb_res;   /* -Wunused */
 
     int cl_trackbar_value = 0;
     std::string const cl_trackbar_name = "class_id";
     int cl_tb_res = cv::createTrackbar(cl_trackbar_name, window_name, &cl_trackbar_value, classes-1);
+    (void)cl_tb_res;   /* -Wunused */
 
     std::string const bo_trackbar_name = "box-only";
     int bo_tb_res = cv::createTrackbar(bo_trackbar_name, window_name, boxonly, 1);
+    (void)bo_tb_res;   /* -Wunused */
 
     int i = 0;
 
@@ -1441,6 +1488,7 @@ extern "C" void cv_draw_object(image sized, float *truth_cpu, int max_boxes, int
 
         frame_clone = frame.clone();
         char buff[100];
+        (void)buff;   /* -Wunused */
         std::string lr_value = "learning_rate = " + std::to_string(1.0 / pow(2, lr_trackbar_value));
         cv::putText(frame_clone, lr_value, cv::Point2i(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(10, 50, 10), 3);
         cv::putText(frame_clone, lr_value, cv::Point2i(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(20, 120, 60), 2);

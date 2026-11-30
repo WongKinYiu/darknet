@@ -17,17 +17,18 @@
 
 static void increment_layer(layer *l, int steps)
 {
+    /* skip NULL buffers (pointer arithmetic on NULL is undefined behaviour; UBSan) */
     int num = l->outputs*l->batch*steps;
-    l->output += num;
-    l->delta += num;
-    l->x += num;
-    l->x_norm += num;
+    if (l->output) l->output += num;
+    if (l->delta) l->delta += num;
+    if (l->x) l->x += num;
+    if (l->x_norm) l->x_norm += num;
 
 #ifdef GPU
-    l->output_gpu += num;
-    l->delta_gpu += num;
-    l->x_gpu += num;
-    l->x_norm_gpu += num;
+    if (l->output_gpu) l->output_gpu += num;
+    if (l->delta_gpu) l->delta_gpu += num;
+    if (l->x_gpu) l->x_gpu += num;
+    if (l->x_norm_gpu) l->x_norm_gpu += num;
 #endif
 }
 
@@ -155,6 +156,7 @@ layer make_conv_lstm_layer(int batch, int h, int w, int c, int output_filters, i
     assert(l.wf->outputs == l.uf->outputs);
 
     l.output = (float*)xcalloc(outputs * batch * steps, sizeof(float));
+    l.delta = (float*)xcalloc(outputs * batch * steps, sizeof(float));   /* CPU training needs it */
     //l.state = (float*)xcalloc(outputs * batch, sizeof(float));
 
     l.forward = forward_conv_lstm_layer;
@@ -178,6 +180,13 @@ layer make_conv_lstm_layer(int batch, int h, int w, int c, int output_filters, i
     l.temp3_cpu =       (float*)xcalloc(batch*outputs, sizeof(float));
     l.dc_cpu =          (float*)xcalloc(batch*outputs, sizeof(float));
     l.dh_cpu =          (float*)xcalloc(batch*outputs, sizeof(float));
+    /* buffers used by the CPU port of the GPU forward/backward */
+    l.last_prev_state_cpu = (float*)xcalloc(batch*outputs, sizeof(float));
+    l.last_prev_cell_cpu =  (float*)xcalloc(batch*outputs, sizeof(float));
+    if (l.bottleneck) {
+        l.bottelneck_hi_cpu =    (float*)xcalloc(batch*outputs * 2, sizeof(float));
+        l.bottelneck_delta_cpu = (float*)xcalloc(batch*outputs * 2, sizeof(float));
+    }
 
     /*
     {
@@ -636,6 +645,7 @@ void restore_state_conv_lstm(layer l)
 #endif  // GPU
 }
 
+/* CPU version of the GPU code below (same operation order, so CPU and GPU give the same results) */
 void forward_conv_lstm_layer(layer l, network_state state)
 {
     network_state s = { 0 };
@@ -665,9 +675,11 @@ void forward_conv_lstm_layer(layer l, network_state state)
         }
 
         fill_cpu(l.outputs * l.batch * l.steps, 0, wf.delta, 1);
-        fill_cpu(l.outputs * l.batch * l.steps, 0, wi.delta, 1);
-        fill_cpu(l.outputs * l.batch * l.steps, 0, wg.delta, 1);
-        fill_cpu(l.outputs * l.batch * l.steps, 0, wo.delta, 1);
+        if (!l.bottleneck) {
+            fill_cpu(l.outputs * l.batch * l.steps, 0, wi.delta, 1);
+            fill_cpu(l.outputs * l.batch * l.steps, 0, wg.delta, 1);
+            fill_cpu(l.outputs * l.batch * l.steps, 0, wo.delta, 1);
+        }
 
         fill_cpu(l.outputs * l.batch * l.steps, 0, uf.delta, 1);
         fill_cpu(l.outputs * l.batch * l.steps, 0, ui.delta, 1);
@@ -687,69 +699,69 @@ void forward_conv_lstm_layer(layer l, network_state state)
             // vo below
         }
 
-        assert(l.outputs == wf.out_w * wf.out_h * wf.out_c);
-        assert(wf.c == l.out_c && wi.c == l.out_c && wg.c == l.out_c && wo.c == l.out_c);
+        if (l.bottleneck) {
+            // l.bottelneck_hi_cpu size is 2x
+            copy_cpu(l.outputs*l.batch, l.h_cpu, 1, l.bottelneck_hi_cpu, 1);
+            copy_cpu(l.outputs*l.batch, state.input, 1, l.bottelneck_hi_cpu + l.outputs*l.batch, 1);
+            s.input = l.bottelneck_hi_cpu;
+            forward_convolutional_layer(wf, s); // 2x input channels
+            activate_array(wf.output, l.outputs*l.batch, l.lstm_activation);
+            s.input = wf.output;
+        }
+        else {
+            assert(l.outputs == wf.out_w * wf.out_h * wf.out_c);
+            assert(wf.c == l.out_c && wi.c == l.out_c && wg.c == l.out_c && wo.c == l.out_c);
 
-        s.input = l.h_cpu;
-        forward_convolutional_layer(wf, s);
-        forward_convolutional_layer(wi, s);
-        forward_convolutional_layer(wg, s);
-        forward_convolutional_layer(wo, s);
+            s.input = l.h_cpu;
+            forward_convolutional_layer(wf, s);
+            forward_convolutional_layer(wi, s);
+            forward_convolutional_layer(wg, s);
+            forward_convolutional_layer(wo, s);
+
+            s.input = state.input;
+        }
 
         assert(l.inputs == uf.w * uf.h * uf.c);
         assert(uf.c == l.c && ui.c == l.c && ug.c == l.c && uo.c == l.c);
 
-        s.input = state.input;
         forward_convolutional_layer(uf, s);
         forward_convolutional_layer(ui, s);
         forward_convolutional_layer(ug, s);
         forward_convolutional_layer(uo, s);
 
         // f = wf + uf + vf
-        copy_cpu(l.outputs*l.batch, wf.output, 1, l.f_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, uf.output, 1, l.f_cpu, 1);
-        if (l.peephole) axpy_cpu(l.outputs*l.batch, 1, vf.output, 1, l.f_cpu, 1);
+        add_3_arrays_activate_cpu((l.bottleneck)?NULL:wf.output, uf.output, (l.peephole)?vf.output:NULL, l.outputs*l.batch, LOGISTIC, l.f_cpu);
 
         // i = wi + ui + vi
-        copy_cpu(l.outputs*l.batch, wi.output, 1, l.i_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, ui.output, 1, l.i_cpu, 1);
-        if (l.peephole) axpy_cpu(l.outputs*l.batch, 1, vi.output, 1, l.i_cpu, 1);
+        add_3_arrays_activate_cpu((l.bottleneck)?NULL:wi.output, ui.output, (l.peephole) ? vi.output : NULL, l.outputs*l.batch, LOGISTIC, l.i_cpu);
 
         // g = wg + ug
-        copy_cpu(l.outputs*l.batch, wg.output, 1, l.g_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, ug.output, 1, l.g_cpu, 1);
-
-        activate_array(l.f_cpu, l.outputs*l.batch, LOGISTIC);
-        activate_array(l.i_cpu, l.outputs*l.batch, LOGISTIC);
-        activate_array(l.g_cpu, l.outputs*l.batch, TANH);
+        add_3_arrays_activate_cpu((l.bottleneck)?NULL:wg.output, ug.output, NULL, l.outputs*l.batch, l.lstm_activation, l.g_cpu);
 
         // c = f*c + i*g
-        copy_cpu(l.outputs*l.batch, l.i_cpu, 1, l.temp_cpu, 1);
-        mul_cpu(l.outputs*l.batch, l.g_cpu, 1, l.temp_cpu, 1);
-        mul_cpu(l.outputs*l.batch, l.f_cpu, 1, l.c_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, l.temp_cpu, 1, l.c_cpu, 1);
+        sum_of_mults_cpu(l.f_cpu, l.c_cpu, l.i_cpu, l.g_cpu, l.outputs*l.batch, l.c_cpu);   // decreases mAP???
 
         // o = wo + uo + vo(c_new)
         if (l.peephole) {
             s.input = l.c_cpu;
             forward_convolutional_layer(vo, s);
         }
-        copy_cpu(l.outputs*l.batch, wo.output, 1, l.o_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, uo.output, 1, l.o_cpu, 1);
-        if (l.peephole) axpy_cpu(l.outputs*l.batch, 1, vo.output, 1, l.o_cpu, 1);
-        activate_array(l.o_cpu, l.outputs*l.batch, LOGISTIC);
+        add_3_arrays_activate_cpu((l.bottleneck)?NULL:wo.output, uo.output, (l.peephole) ? vo.output : NULL, l.outputs*l.batch, LOGISTIC, l.o_cpu);
 
         // h = o * tanh(c)
-        copy_cpu(l.outputs*l.batch, l.c_cpu, 1, l.h_cpu, 1);
-        activate_array(l.h_cpu, l.outputs*l.batch, TANH);
-        mul_cpu(l.outputs*l.batch, l.o_cpu, 1, l.h_cpu, 1);
+        activate_and_mult_cpu(l.c_cpu, l.o_cpu, l.outputs*l.batch, l.lstm_activation, l.h_cpu);
 
+        fix_nan_and_inf_cpu(l.c_cpu, l.outputs*l.batch);    // should be fix_nan_and_inf_cpu()
+        fix_nan_and_inf_cpu(l.h_cpu, l.outputs*l.batch);    // should be fix_nan_and_inf_cpu()
         if (l.state_constrain) constrain_cpu(l.outputs*l.batch, l.state_constrain, l.c_cpu);
-        fix_nan_and_inf_cpu(l.c_cpu, l.outputs*l.batch);
-        fix_nan_and_inf_cpu(l.h_cpu, l.outputs*l.batch);
 
-        copy_cpu(l.outputs*l.batch, l.c_cpu, 1, l.cell_cpu, 1);
-        copy_cpu(l.outputs*l.batch, l.h_cpu, 1, l.output, 1);
+        if(state.train) copy_cpu(l.outputs*l.batch, l.c_cpu, 1, l.cell_cpu, 1);
+        copy_cpu(l.outputs*l.batch, l.h_cpu, 1, l.output, 1); // is required for both Detection and Training
+
+        if (l.shortcut) {
+            // partial residual connection
+            if (l.bottleneck) axpy_cpu(l.outputs*l.batch/2, 1, wf.output, 1, l.output, 1);
+        }
 
         state.input += l.inputs*l.batch;
         l.output    += l.outputs*l.batch;
@@ -773,11 +785,16 @@ void forward_conv_lstm_layer(layer l, network_state state)
     }
 }
 
+/* CPU version of the GPU code below (same operation order, so CPU and GPU give the same results) */
 void backward_conv_lstm_layer(layer l, network_state state)
 {
+    float *last_output = l.output + l.outputs*l.batch*(l.steps - 1);
+    float *last_cell = l.cell_cpu + l.outputs*l.batch*(l.steps - 1);
+
     network_state s = { 0 };
     s.train = state.train;
     s.workspace = state.workspace;
+    s.net = state.net;
     int i;
     layer vf = *(l.vf);
     layer vi = *(l.vi);
@@ -816,56 +833,53 @@ void backward_conv_lstm_layer(layer l, network_state state)
     l.cell_cpu += l.outputs*l.batch*(l.steps - 1);
     l.delta += l.outputs*l.batch*(l.steps - 1);
 
+    const int sequence = get_sequence_value(state.net);
+
     for (i = l.steps - 1; i >= 0; --i) {
         if (i != 0) copy_cpu(l.outputs*l.batch, l.cell_cpu - l.outputs*l.batch, 1, l.prev_cell_cpu, 1);
+        else if (state.net.current_subdivision % sequence != 0) copy_cpu(l.outputs*l.batch, l.last_prev_cell_cpu, 1, l.prev_cell_cpu, 1);
+
         copy_cpu(l.outputs*l.batch, l.cell_cpu, 1, l.c_cpu, 1);
+
         if (i != 0) copy_cpu(l.outputs*l.batch, l.output - l.outputs*l.batch, 1, l.prev_state_cpu, 1);
+        else if (state.net.current_subdivision % sequence != 0) copy_cpu(l.outputs*l.batch, l.last_prev_state_cpu, 1, l.prev_state_cpu, 1);
+
         copy_cpu(l.outputs*l.batch, l.output, 1, l.h_cpu, 1);
 
         l.dh_cpu = (i == 0) ? 0 : l.delta - l.outputs*l.batch;
 
         // f = wf + uf + vf
-        copy_cpu(l.outputs*l.batch, wf.output, 1, l.f_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, uf.output, 1, l.f_cpu, 1);
-        if (l.peephole) axpy_cpu(l.outputs*l.batch, 1, vf.output, 1, l.f_cpu, 1);
+        add_3_arrays_activate_cpu((l.bottleneck) ? NULL : wf.output, uf.output, (l.peephole) ? vf.output : NULL, l.outputs*l.batch, LOGISTIC, l.f_cpu);
 
         // i = wi + ui + vi
-        copy_cpu(l.outputs*l.batch, wi.output, 1, l.i_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, ui.output, 1, l.i_cpu, 1);
-        if (l.peephole) axpy_cpu(l.outputs*l.batch, 1, vi.output, 1, l.i_cpu, 1);
+        add_3_arrays_activate_cpu((l.bottleneck) ? NULL : wi.output, ui.output, (l.peephole) ? vi.output : NULL, l.outputs*l.batch, LOGISTIC, l.i_cpu);
 
         // g = wg + ug
-        copy_cpu(l.outputs*l.batch, wg.output, 1, l.g_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, ug.output, 1, l.g_cpu, 1);
+        add_3_arrays_activate_cpu((l.bottleneck) ? NULL : wg.output, ug.output, NULL, l.outputs*l.batch, l.lstm_activation, l.g_cpu);   // TANH
 
         // o = wo + uo + vo
-        copy_cpu(l.outputs*l.batch, wo.output, 1, l.o_cpu, 1);
-        axpy_cpu(l.outputs*l.batch, 1, uo.output, 1, l.o_cpu, 1);
-        if (l.peephole) axpy_cpu(l.outputs*l.batch, 1, vo.output, 1, l.o_cpu, 1);
+        add_3_arrays_activate_cpu((l.bottleneck) ? NULL : wo.output, uo.output, (l.peephole) ? vo.output : NULL, l.outputs*l.batch, LOGISTIC, l.o_cpu);
 
-        activate_array(l.f_cpu, l.outputs*l.batch, LOGISTIC);
-        activate_array(l.i_cpu, l.outputs*l.batch, LOGISTIC);
-        activate_array(l.g_cpu, l.outputs*l.batch, TANH);
-        activate_array(l.o_cpu, l.outputs*l.batch, LOGISTIC);
 
-        copy_cpu(l.outputs*l.batch, l.delta, 1, l.temp3_cpu, 1);
+        copy_cpu(l.outputs*l.batch, l.delta, 1, l.temp3_cpu, 1);  // temp3 = delta
 
         copy_cpu(l.outputs*l.batch, l.c_cpu, 1, l.temp_cpu, 1);
-        activate_array(l.temp_cpu, l.outputs*l.batch, TANH);
+        activate_array(l.temp_cpu, l.outputs*l.batch, l.lstm_activation);  // temp  = tanh(c)
 
         copy_cpu(l.outputs*l.batch, l.temp3_cpu, 1, l.temp2_cpu, 1);
-        mul_cpu(l.outputs*l.batch, l.o_cpu, 1, l.temp2_cpu, 1);
+        mul_cpu(l.outputs*l.batch, l.o_cpu, 1, l.temp2_cpu, 1);   // temp2 = delta * o
 
-        gradient_array(l.temp_cpu, l.outputs*l.batch, TANH, l.temp2_cpu);
-        axpy_cpu(l.outputs*l.batch, 1, l.dc_cpu, 1, l.temp2_cpu, 1);
+        gradient_array(l.temp_cpu, l.outputs*l.batch, l.lstm_activation, l.temp2_cpu); // temp2 = delta * o * grad_tanh(tanh(c))
+        axpy_cpu(l.outputs*l.batch, 1, l.dc_cpu, 1, l.temp2_cpu, 1);          // temp2 = delta * o * grad_tanh(tanh(c)) + delta_c(???)
         // temp  = tanh(c)
-        // temp2 = delta * o * grad_tanh(tanh(c))
+        // temp2 = delta * o * grad_tanh(tanh(c)) + delta_c(???)
         // temp3 = delta
 
         copy_cpu(l.outputs*l.batch, l.c_cpu, 1, l.temp_cpu, 1);
-        activate_array(l.temp_cpu, l.outputs*l.batch, TANH);
-        mul_cpu(l.outputs*l.batch, l.temp3_cpu, 1, l.temp_cpu, 1);
-        gradient_array(l.o_cpu, l.outputs*l.batch, LOGISTIC, l.temp_cpu);
+        activate_array(l.temp_cpu, l.outputs*l.batch, l.lstm_activation);    // temp  = tanh(c)
+
+        mul_cpu(l.outputs*l.batch, l.temp3_cpu, 1, l.temp_cpu, 1);  // temp  = delta * tanh(c)
+        gradient_array(l.o_cpu, l.outputs*l.batch, LOGISTIC, l.temp_cpu);  // temp  = delta * tanh(c) * grad_logistic(o)
         // delta for o(w,u,v):       temp  = delta * tanh(c) * grad_logistic(o)
         // delta for c,f,i,g(w,u,v): temp2 = delta * o * grad_tanh(tanh(c)) + delta_c(???)
         // delta for output:         temp3 = delta
@@ -875,88 +889,146 @@ void backward_conv_lstm_layer(layer l, network_state state)
         if (l.peephole) {
             copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, vo.delta, 1);
             s.input = l.cell_cpu;
-            //s.delta = l.dc_cpu;
             backward_convolutional_layer(vo, s);
         }
 
-        copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wo.delta, 1);
-        s.input = l.prev_state_cpu;
-        //s.delta = l.dh_cpu;
-        backward_convolutional_layer(wo, s);
+        if (!l.bottleneck) {
+            copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wo.delta, 1);
+            s.input = l.prev_state_cpu;
+            s.delta = l.temp3_cpu;// s.delta = l.dh_cpu;
+            fill_cpu(l.outputs * l.batch, 0, l.temp3_cpu, 1);
+            backward_convolutional_layer(wo, s);
+        }
 
         copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, uo.delta, 1);
-        s.input = state.input;
-        s.delta = state.delta;
+        if (l.bottleneck) {
+            s.input = wf.output;
+            s.delta = wf.delta;
+        }
+        else {
+            s.input = state.input;
+            s.delta = state.delta;
+        }
         backward_convolutional_layer(uo, s);
 
         // g
         copy_cpu(l.outputs*l.batch, l.temp2_cpu, 1, l.temp_cpu, 1);
         mul_cpu(l.outputs*l.batch, l.i_cpu, 1, l.temp_cpu, 1);
-        gradient_array(l.g_cpu, l.outputs*l.batch, TANH, l.temp_cpu);
-        // delta for c,f,i,g(w,u,v): temp2 = (delta * o * grad_tanh(tanh(c)) + delta_c(???)) * g * grad_logistic(i)
+        gradient_array(l.g_cpu, l.outputs*l.batch, l.lstm_activation, l.temp_cpu);
+        // delta for c,f,i,g(w,u,v): temp = (delta * o * grad_tanh(tanh(c)) + delta_c(???)) * i * grad_tanh(g)
 
-        copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wg.delta, 1);
-        s.input = l.prev_state_cpu;
-        //s.delta = l.dh_cpu;
-        backward_convolutional_layer(wg, s);
+        if (!l.bottleneck) {
+            copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wg.delta, 1);
+            s.input = l.prev_state_cpu;
+            s.delta = l.temp3_cpu;// s.delta = l.dh_cpu;   // comment this
+            backward_convolutional_layer(wg, s);  // lead to nan
+        }
 
         copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, ug.delta, 1);
-        s.input = state.input;
-        s.delta = state.delta;
+        if (l.bottleneck) {
+            s.input = wf.output;
+            s.delta = wf.delta;
+        }
+        else {
+            s.input = state.input;
+            s.delta = state.delta;
+        }
         backward_convolutional_layer(ug, s);
 
         // i
         copy_cpu(l.outputs*l.batch, l.temp2_cpu, 1, l.temp_cpu, 1);
         mul_cpu(l.outputs*l.batch, l.g_cpu, 1, l.temp_cpu, 1);
         gradient_array(l.i_cpu, l.outputs*l.batch, LOGISTIC, l.temp_cpu);
-        // delta for c,f,i,g(w,u,v): temp2 = (delta * o * grad_tanh(tanh(c)) + delta_c(???)) * g * grad_logistic(i)
+        // delta for c,f,i,g(w,u,v): temp = (delta * o * grad_tanh(tanh(c)) + delta_c(???)) * g * grad_logistic(i)
 
         if (l.peephole) {
             copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, vi.delta, 1);
             s.input = l.prev_cell_cpu;
-            //s.delta = l.dc_cpu;
             backward_convolutional_layer(vi, s);
         }
 
-        copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wi.delta, 1);
-        s.input = l.prev_state_cpu;
-        //s.delta = l.dh_cpu;
-        backward_convolutional_layer(wi, s);
+        if (!l.bottleneck) {
+            copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wi.delta, 1);
+            s.input = l.prev_state_cpu;
+            s.delta = l.temp3_cpu;// s.delta = l.dh_cpu;   // comment this
+            backward_convolutional_layer(wi, s);  // lead to nan (after 1000 it)
+        }
 
         copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, ui.delta, 1);
-        s.input = state.input;
-        s.delta = state.delta;
+        if (l.bottleneck) {
+            s.input = wf.output;
+            s.delta = wf.delta;
+        }
+        else {
+            s.input = state.input;
+            s.delta = state.delta;
+        }
         backward_convolutional_layer(ui, s);
 
         // f
         copy_cpu(l.outputs*l.batch, l.temp2_cpu, 1, l.temp_cpu, 1);
         mul_cpu(l.outputs*l.batch, l.prev_cell_cpu, 1, l.temp_cpu, 1);
         gradient_array(l.f_cpu, l.outputs*l.batch, LOGISTIC, l.temp_cpu);
-        // delta for c,f,i,g(w,u,v): temp2 = (delta * o * grad_tanh(tanh(c)) + delta_c(???)) * c * grad_logistic(f)
+        // delta for c,f,i,g(w,u,v): temp = (delta * o * grad_tanh(tanh(c)) + delta_c(???)) * c * grad_logistic(f)
 
         if (l.peephole) {
             copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, vf.delta, 1);
             s.input = l.prev_cell_cpu;
-            //s.delta = l.dc_cpu;
             backward_convolutional_layer(vf, s);
         }
 
-        copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wf.delta, 1);
-        s.input = l.prev_state_cpu;
-        //s.delta = l.dh_cpu;
-        backward_convolutional_layer(wf, s);
-
         copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, uf.delta, 1);
-        s.input = state.input;
-        s.delta = state.delta;
+        if (l.bottleneck) {
+            s.input = wf.output;
+            s.delta = wf.delta;
+        }
+        else {
+            s.input = state.input;
+            s.delta = state.delta;
+        }
         backward_convolutional_layer(uf, s);
 
+
+        if (l.bottleneck) {
+            // l.bottelneck_hi_cpu size is 2x
+            copy_cpu(l.outputs*l.batch, l.prev_state_cpu, 1, l.bottelneck_hi_cpu, 1);
+            copy_cpu(l.outputs*l.batch, state.input, 1, l.bottelneck_hi_cpu + l.outputs*l.batch, 1);
+            fill_cpu(l.outputs * l.batch * 2, 0, l.bottelneck_delta_cpu, 1);
+            s.input = l.bottelneck_hi_cpu;
+            s.delta = l.bottelneck_delta_cpu;
+            if (l.shortcut) axpy_cpu(l.outputs*l.batch/2, 1, l.delta, 1, wf.delta, 1);    // partial residual connection
+            gradient_array(wf.output, l.outputs*l.batch, l.lstm_activation, wf.delta);
+
+            reset_nan_and_inf_cpu(wf.delta, l.outputs*l.batch);
+            constrain_cpu(l.outputs*l.batch, dn_loss_scale(&state.net), wf.delta);   /* clip the unscaled delta (x loss_scale) */
+        }
+        else {
+            s.input = l.prev_state_cpu;
+            copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, wf.delta, 1);
+            s.delta = l.temp3_cpu;// s.delta = l.dh_cpu;
+        }
+
+        // WF
+        backward_convolutional_layer(wf, s);
+
+        if (l.bottleneck) {
+            reset_nan_and_inf_cpu(l.bottelneck_delta_cpu, l.outputs*l.batch*2);
+            if (l.dh_cpu) axpy_cpu(l.outputs*l.batch, l.time_normalizer, l.bottelneck_delta_cpu, 1, l.dh_cpu, 1);
+            axpy_cpu(l.outputs*l.batch, 1, l.bottelneck_delta_cpu + l.outputs*l.batch, 1, state.delta, 1);    // lead to nan
+        }
+        else {
+        }
+
+        // c
         copy_cpu(l.outputs*l.batch, l.temp2_cpu, 1, l.temp_cpu, 1);
         mul_cpu(l.outputs*l.batch, l.f_cpu, 1, l.temp_cpu, 1);
         copy_cpu(l.outputs*l.batch, l.temp_cpu, 1, l.dc_cpu, 1);
+        reset_nan_and_inf_cpu(l.dc_cpu, l.outputs*l.batch);
+        if (i != 0) reset_nan_and_inf_cpu(l.dh_cpu, l.outputs*l.batch);
+        // delta for c,f,i,g(w,u,v): delta_c = temp = (delta * o * grad_tanh(tanh(c)) + delta_c(???)) * f    // (grad_linear(c)==1)
 
         state.input -= l.inputs*l.batch;
-        if (state.delta) state.delta -= l.inputs*l.batch;
+        if (state.delta) state.delta -= l.inputs*l.batch;   // new delta: state.delta = prev_layer.delta;
         l.output -= l.outputs*l.batch;
         l.cell_cpu -= l.outputs*l.batch;
         l.delta -= l.outputs*l.batch;
@@ -977,6 +1049,11 @@ void backward_conv_lstm_layer(layer l, network_state state)
         increment_layer(&ug, -1);
         increment_layer(&uo, -1);
     }
+
+    copy_cpu(l.outputs*l.batch, last_output, 1, l.last_prev_state_cpu, 1);
+    copy_cpu(l.outputs*l.batch, last_cell, 1, l.last_prev_cell_cpu, 1);
+
+    // free state after each 100 iterations
 }
 
 #ifdef GPU
@@ -1436,7 +1513,7 @@ void backward_conv_lstm_layer_gpu(layer l, network_state state)
             gradient_array_ongpu(wf.output_gpu, l.outputs*l.batch, l.lstm_activation, wf.delta_gpu);
 
             reset_nan_and_inf(wf.delta_gpu, l.outputs*l.batch);
-            constrain_ongpu(l.outputs*l.batch, 1, wf.delta_gpu, 1);
+            constrain_ongpu(l.outputs*l.batch, dn_loss_scale(&state.net), wf.delta_gpu, 1);   /* clip the unscaled delta (x loss_scale) */
         }
         else {
             s.input = l.prev_state_gpu;

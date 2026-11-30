@@ -1,4 +1,5 @@
 #include "convolutional_layer.h"
+#include "conv_wgen.h"
 #include "utils.h"
 #include "batchnorm_layer.h"
 #include "im2col.h"
@@ -235,7 +236,16 @@ void cudnn_convolutional_setup(layer *l, int cudnn_preference, size_t workspace_
     if (l->stride_x < 1) l->stride_x = 1;
     if (l->stride_y < 1) l->stride_y = 1;
     CHECK_CUDNN(cudnnSetConvolutionGroupCount(l->convDesc, l->groups));
-    CHECK_CUDNN(cudnnSetConvolutionMathType(l->convDesc, CUDNN_TENSOR_OP_MATH));
+    {
+        /* on Ampere+ CUDNN_TENSOR_OP_MATH runs FP32 convolutions in TF32 (~1e-3 relative error);
+           DARKNET_TF32=0 selects exact FP32 (CUDNN_FMA_MATH), see dn_allow_tf32().
+           CUDNN_HALF builds keep tensor-op math (needed for the FP16 path). */
+        cudnnMathType_t math = CUDNN_TENSOR_OP_MATH;
+#if !defined(CUDNN_HALF) && (CUDNN_MAJOR >= 8)
+        if (!dn_allow_tf32()) math = CUDNN_FMA_MATH;
+#endif
+        CHECK_CUDNN(cudnnSetConvolutionMathType(l->convDesc, math));
+    }
 #if((CUDNN_MAJOR*10 + CUDNN_MINOR) >= 72)   // cuDNN >= 7.2
     //CHECK_CUDNN(cudnnSetConvolutionMathType(l->convDesc, CUDNN_TENSOR_OP_MATH_ALLOW_CONVERSION)); // reduces the speed of regular and group convolution
 #endif
@@ -659,6 +669,7 @@ convolutional_layer make_convolutional_layer(int batch, int steps, int h, int w,
     if (l.activation == SWISH || l.activation == MISH || l.activation == HARD_MISH) l.activation_input = (float*)calloc(total_batch*l.outputs, sizeof(float));
 #endif  // not GPU
 
+    if (deform && train) l.weight_deform = (float*)xcalloc(l.nweights, sizeof(float));   /* CPU deform update */
     if(adam){
         l.adam = 1;
         l.m = (float*)xcalloc(l.nweights, sizeof(float));
@@ -712,6 +723,7 @@ convolutional_layer make_convolutional_layer(int batch, int steps, int h, int w,
         }
 
         l.output_gpu = cuda_make_array(l.output, total_batch*out_h*out_w*n);
+        l.gpu_out_cap = (size_t)total_batch*out_h*out_w*n;
         if (train) l.delta_gpu = cuda_make_array(l.delta, total_batch*out_h*out_w*n);
 
         if(binary){
@@ -798,6 +810,7 @@ convolutional_layer make_convolutional_layer(int batch, int steps, int h, int w,
 
     //fprintf(stderr, "%5d/%2d %2d x%2d /%2d(%d)%4d x%4d x%4d  -> %4d x%4d x%4d %5.3f BF\n", n, groups, size, size, stride, dilation, w, h, c, l.out_w, l.out_h, l.out_c, l.bflops);
 
+    if (l.antialiasing && train) l.input_antialiasing = (float*)xcalloc(total_batch*l.outputs, sizeof(float));
     if (l.antialiasing) {
         printf("AA:  ");
         l.input_layer = (layer*)calloc(1, sizeof(layer));
@@ -849,7 +862,7 @@ void denormalize_convolutional_layer(convolutional_layer l)
 {
     int i, j;
     for(i = 0; i < l.n; ++i){
-        float scale = l.scales[i]/sqrt(l.rolling_variance[i] + .00001);
+        float scale = l.scales[i]/sqrt(l.rolling_variance[i] + dn_bn_eps(&l));
         for(j = 0; j < l.nweights; ++j){
             l.weights[i*l.nweights + j] *= scale;
         }
@@ -889,6 +902,7 @@ void resize_convolutional_layer(convolutional_layer *l, int w, int h)
     int total_batch = l->batch*l->steps;
     int old_w = l->w;
     int old_h = l->h;
+    (void)old_w; (void)old_h;   /* used only in some build configurations */
     l->w = w;
     l->h = h;
     int out_w = convolutional_out_width(*l);
@@ -902,6 +916,7 @@ void resize_convolutional_layer(convolutional_layer *l, int w, int h)
 
 
     l->output = (float*)xrealloc(l->output, total_batch * l->outputs * sizeof(float));
+    if (l->input_antialiasing) l->input_antialiasing = (float*)xrealloc(l->input_antialiasing, total_batch * l->outputs * sizeof(float));
     if (l->train) {
         l->delta = (float*)xrealloc(l->delta, total_batch * l->outputs * sizeof(float));
 
@@ -917,22 +932,26 @@ void resize_convolutional_layer(convolutional_layer *l, int w, int h)
 
     if (l->activation == SWISH || l->activation == MISH || l->activation == HARD_MISH) l->activation_input = (float*)realloc(l->activation_input, total_batch*l->outputs * sizeof(float));
 #ifdef GPU
-    if (old_w < w || old_h < h || l->dynamic_minibatch) {
+    /* reallocate the GPU buffers whenever batch x outputs exceeds the allocated capacity, not only when w or h
+       grows: a larger batch at the same size (set_batch_network + resize_network, e.g. `valid -rect`) needs it too.
+       Grow-only, so shrinking costs no reallocation. */
+    if ((size_t)total_batch * l->outputs > l->gpu_out_cap || l->dynamic_minibatch) {
+        l->gpu_out_cap = (size_t)total_batch * l->outputs;
         if (l->train) {
             cuda_free(l->delta_gpu);
-            l->delta_gpu = cuda_make_array(l->delta, total_batch*l->outputs);
+            l->delta_gpu = cuda_make_array(NULL, total_batch*l->outputs);   /* contents are recomputed - no host push */
         }
 
         cuda_free(l->output_gpu);
-        l->output_gpu = cuda_make_array(l->output, total_batch*l->outputs);
+        l->output_gpu = cuda_make_array(NULL, total_batch*l->outputs);   /* contents are recomputed - no host push */
 
         if (l->batch_normalize) {
             cuda_free(l->x_gpu);
-            l->x_gpu = cuda_make_array(l->output, total_batch*l->outputs);
+            l->x_gpu = cuda_make_array(NULL, total_batch*l->outputs);   /* contents are recomputed - no host push */
 
 #ifndef CUDNN
             cuda_free(l->x_norm_gpu);
-            l->x_norm_gpu = cuda_make_array(l->output, total_batch*l->outputs);
+            l->x_norm_gpu = cuda_make_array(NULL, total_batch*l->outputs);   /* contents are recomputed - no host push */
 #endif  // CUDNN
         }
 
@@ -943,7 +962,7 @@ void resize_convolutional_layer(convolutional_layer *l, int w, int h)
 
         if (l->activation == SWISH || l->activation == MISH || l->activation == HARD_MISH) {
             cuda_free(l->activation_input_gpu);
-            l->activation_input_gpu = cuda_make_array(l->activation_input, total_batch*l->outputs);
+            l->activation_input_gpu = cuda_make_array(NULL, total_batch*l->outputs);   /* contents are recomputed - no host push */
         }
 
         if (l->assisted_excitation)
@@ -1208,12 +1227,20 @@ void forward_convolutional_layer(convolutional_layer l, network_state state)
     int i, j;
 
     fill_cpu(l.outputs*l.batch, 0, l.output, 1);
+    if (l.wgen) conv_wgen_generate(&l);   /* re-parameterised kernel (src/conv_wgen.c) */
 
-    if (l.xnor && (!l.align_bit_weights || state.train)) {
-        if (!l.align_bit_weights || state.train) {
-            binarize_weights(l.weights, l.n, l.nweights, l.binary_weights);
-            //printf("\n binarize_weights l.align_bit_weights = %p \n", l.align_bit_weights);
-        }
+    /* binary=1 (binary weights): same order as forward_convolutional_layer_gpu (binary first, then xnor) */
+    if (l.binary) {
+        binarize_weights(l.weights, l.n, l.nweights / l.n, l.binary_weights);
+        swap_binary(&l);
+    }
+
+    /* same bit-path conditions as forward_convolutional_layer_gpu (c >= 32) and batch 1 only
+       (the bit-packed path returns after the first image); otherwise the float binarized path. */
+    const int xnor_bit = DN_XNOR_BITPACK && l.xnor && l.align_bit_weights && !state.train && l.c >= 32 && l.stride_x == l.stride_y && l.batch == 1;
+    if (l.xnor && !xnor_bit) {
+        /* size is per filter */
+        binarize_weights(l.weights, l.n, l.nweights / l.n, l.binary_weights);
         swap_binary(&l);
         binarize_cpu(state.input, l.c*l.h*l.w*l.batch, l.binary_input);
         state.input = l.binary_input;
@@ -1224,6 +1251,7 @@ void forward_convolutional_layer(convolutional_layer l, network_state state)
     int n = out_h*out_w;
 
     static int u = 0;
+    (void)u;   /* -Wunused */
     u++;
 
     for(i = 0; i < l.batch; ++i)
@@ -1236,7 +1264,7 @@ void forward_convolutional_layer(convolutional_layer l, network_state state)
 
             //gemm(0,0,m,n,k,1,a,k,b,n,1,c,n);
             //gemm_nn_custom(m, n, k, 1, a, k, b, n, c, n);
-            if (l.xnor && l.align_bit_weights && !state.train && l.stride_x == l.stride_y)
+            if (xnor_bit)
             {
                 memset(b, 0, l.bit_align*l.size*l.size*l.c * sizeof(float));
 
@@ -1333,6 +1361,7 @@ void forward_convolutional_layer(convolutional_layer l, network_state state)
                         int ldb_align = l.lda_align;
                         size_t new_ldb = k + (ldb_align - k%ldb_align);
                         size_t t_intput_size = binary_transpose_align_input(k, n, state.workspace, &l.t_bit_input, ldb_align, l.bit_align);
+                        (void)t_intput_size;   /* -Wunused */
 
                         // 5x times faster than gemm()-float32
                         gemm_nn_custom_bin_mean_transposed(m, n, k, 1, (unsigned char*)l.align_bit_weights, new_ldb, (unsigned char*)l.t_bit_input, new_ldb, c, n, l.mean_arr);
@@ -1416,9 +1445,14 @@ void forward_convolutional_layer(convolutional_layer l, network_state state)
         s.workspace = state.workspace;
         s.net = state.net;
         s.input = l.output;
+        /* keep the pre-blur output for the backward pass (as the GPU path does) */
+        if (l.input_antialiasing) memcpy(l.input_antialiasing, l.output, l.outputs * l.batch * sizeof(float));
         forward_convolutional_layer(*(l.input_layer), s);
-        //simple_copy_ongpu(l.outputs*l.batch, l.output, l.input_antialiasing);
         memcpy(l.output, l.input_layer->output, l.input_layer->outputs * l.input_layer->batch * sizeof(float));
+    }
+
+    if (l.coordconv) {
+        coord_conv_cpu(l.output, l.outputs*l.batch, l.out_w, l.out_h, l.out_c, l.batch, 0);
     }
 }
 
@@ -1536,6 +1570,24 @@ void backward_convolutional_layer(convolutional_layer l, network_state state)
     int m = l.n / l.groups;
     int n = l.size*l.size*l.c / l.groups;
     int k = l.out_w*l.out_h;
+    if (l.coordconv) {   /* zero the coordinate channels' gradient */
+        coord_conv_cpu(l.delta, l.outputs*l.batch, l.out_w, l.out_h, l.out_c, l.batch, 1);
+    }
+
+    /* antialiasing backward, same sequence as the GPU:
+       back-propagate through the fixed blur sub-layer into l.delta (accumulating, beta = 1),
+       then restore the pre-blur output so the activation gradient uses it. */
+    if (l.antialiasing && l.input_antialiasing) {
+        network_state s = { 0 };
+        s.train = state.train;
+        s.workspace = state.workspace;
+        s.net = state.net;
+        s.delta = l.delta;
+        s.input = l.input_antialiasing;
+        memcpy(l.input_layer->delta, l.delta, l.input_layer->outputs * l.input_layer->batch * sizeof(float));
+        backward_convolutional_layer(*(l.input_layer), s);
+        memcpy(l.output, l.input_antialiasing, l.outputs * l.batch * sizeof(float));
+    }
 
     if (l.activation == SWISH) gradient_array_swish(l.output, l.outputs*l.batch, l.activation_input, l.delta);
     else if (l.activation == MISH) gradient_array_mish(l.outputs*l.batch, l.activation_input, l.delta);
@@ -1547,9 +1599,14 @@ void backward_convolutional_layer(convolutional_layer l, network_state state)
     if (l.batch_normalize) {
         backward_batchnorm_layer(l, state);
     }
-    else {
+    else if (!l.nobias) {   /* bias=0 */
         backward_bias(l.bias_updates, l.delta, l.batch, l.n, k);
     }
+
+    /* binary / xnor backward as on the GPU - weight gradients from the binarized input
+       (xnor), input gradients through the binarized weights, straight-through HARDTAN gradient (xnor) */
+    float *original_input = state.input;
+    if (l.xnor) state.input = l.binary_input;
 
     for (i = 0; i < l.batch; ++i) {
         for (j = 0; j < l.groups; ++j) {
@@ -1559,20 +1616,23 @@ void backward_convolutional_layer(convolutional_layer l, network_state state)
 
             float *im = state.input + (i*l.groups + j)* (l.c / l.groups)*l.h*l.w;
 
-            //im2col_cpu(im, l.c / l.groups, l.h, l.w, l.size, l.stride, l.pad, b);
-            im2col_cpu_ext(
-                im,                 // input
-                l.c / l.groups,     // input channels
-                l.h, l.w,           // input size (h, w)
-                l.size, l.size,     // kernel size (h, w)
-                l.pad * l.dilation, l.pad * l.dilation,       // padding (h, w)
-                l.stride_y, l.stride_x, // stride (h, w)
-                l.dilation, l.dilation, // dilation (h, w)
-                b);                 // output
+            if (!state.net.adversarial && !l.train_only_bn) {   /* as the GPU */
+                //im2col_cpu(im, l.c / l.groups, l.h, l.w, l.size, l.stride, l.pad, b);
+                im2col_cpu_ext(
+                    im,                 // input
+                    l.c / l.groups,     // input channels
+                    l.h, l.w,           // input size (h, w)
+                    l.size, l.size,     // kernel size (h, w)
+                    l.pad * l.dilation, l.pad * l.dilation,       // padding (h, w)
+                    l.stride_y, l.stride_x, // stride (h, w)
+                    l.dilation, l.dilation, // dilation (h, w)
+                    b);                 // output
 
-            gemm(0, 1, m, n, k, 1, a, k, b, k, 1, c, n);
+                gemm(0, 1, m, n, k, 1, a, k, b, k, 1, c, n);
+            }
 
             if (state.delta) {
+                if (l.binary || l.xnor) swap_binary(&l);
                 a = l.weights + j*l.nweights / l.groups;
                 b = l.delta + (i*l.groups + j)*m*k;
                 c = state.workspace;
@@ -1591,28 +1651,70 @@ void backward_convolutional_layer(convolutional_layer l, network_state state)
                     l.stride_y, l.stride_x,     // stride (h, w)
                     l.dilation, l.dilation, // dilation (h, w)
                     state.delta + (i*l.groups + j)* (l.c / l.groups)*l.h*l.w); // output (delta)
+
+                if (l.binary || l.xnor) swap_binary(&l);
+                if (l.xnor) gradient_array(original_input + i*l.c*l.h*l.w, l.c*l.h*l.w, HARDTAN, state.delta + i*l.c*l.h*l.w);
             }
         }
     }
+    if (l.kmask) conv_kmask_apply(l.weight_updates, (size_t)l.nweights, l.size * l.size, l.kmask);
 }
 
 void update_convolutional_layer(convolutional_layer l, int batch, float learning_rate_init, float momentum, float decay)
 {
-    float learning_rate = learning_rate_init*l.learning_rate_scale;
-    //float momentum = a.momentum;
-    //float decay = a.decay;
-    //int batch = a.batch;
+    /* same sequence as update_convolutional_layer_gpu (GPU is the reference): deform
+       weight transforms, NaN/Inf handling, gradient centralisation, adam, loss_scale, clip.
+       (The experimental 'reverse' option is GPU-only: its GPU code reads weight_updates with the
+       input size, i.e. out of bounds, so it is not reproduced on the CPU.) */
+    const float loss_scale = (l.upd_loss_scale > 0) ? l.upd_loss_scale : 1.f;
+    float learning_rate = learning_rate_init*l.learning_rate_scale / loss_scale;
 
-    axpy_cpu(l.nweights, -decay*batch, l.weights, 1, l.weight_updates, 1);
-    axpy_cpu(l.nweights, learning_rate / batch, l.weight_updates, 1, l.weights, 1);
-    scal_cpu(l.nweights, momentum, l.weight_updates, 1);
+    if (l.deform && l.weight_deform) {
+        if (l.rotate) rotate_weights_cpu(l.weight_updates, l.weight_deform, l.nweights, l.n, l.size, 1);
+        else if (l.sway) sway_and_flip_weights_cpu(l.weight_updates, l.weight_deform, l.nweights, l.n, l.size, l.angle, 1);
+        else if (l.stretch) stretch_weights_cpu(l.weight_updates, l.weight_deform, l.nweights, l.n, l.size, 0, 1);
+        else if (l.stretch_sway) stretch_sway_flip_weights_cpu(l.weight_updates, l.weight_deform, l.nweights, l.n, l.size, l.angle, 1);
+        reduce_and_expand_array_cpu(l.weight_deform, l.weight_updates, l.nweights, 4);
+    }
 
-    axpy_cpu(l.n, learning_rate / batch, l.bias_updates, 1, l.biases, 1);
-    scal_cpu(l.n, momentum, l.bias_updates, 1);
+    reset_nan_and_inf_cpu(l.weight_updates, l.nweights);
+    fix_nan_and_inf_cpu(l.weights, l.nweights);
 
-    if (l.scales) {
-        axpy_cpu(l.n, learning_rate / batch, l.scale_updates, 1, l.scales, 1);
-        scal_cpu(l.n, momentum, l.scale_updates, 1);
+    if (l.grad_centr && l.batch_normalize) {
+        gradient_centralization_cpu(l.size, l.size, l.c / l.groups, l.n, l.weight_updates);
+    }
+
+    if (l.adam) {
+        adam_update_cpu(l.weights, l.weight_updates, l.m, l.v, l.B1, l.B2, l.eps, decay, learning_rate, l.nweights, batch, l.t);
+        adam_update_cpu(l.biases, l.bias_updates, l.bias_m, l.bias_v, l.B1, l.B2, l.eps, decay, learning_rate, l.n, batch, l.t);
+        if (l.scales) {
+            adam_update_cpu(l.scales, l.scale_updates, l.scale_m, l.scale_v, l.B1, l.B2, l.eps, decay, learning_rate, l.n, batch, l.t);
+        }
+    }
+    else {
+        axpy_cpu(l.nweights, -decay*batch*loss_scale, l.weights, 1, l.weight_updates, 1);
+        axpy_cpu(l.nweights, learning_rate / batch, l.weight_updates, 1, l.weights, 1);
+        scal_cpu(l.nweights, momentum, l.weight_updates, 1);
+
+        axpy_cpu(l.n, learning_rate / batch, l.bias_updates, 1, l.biases, 1);
+        scal_cpu(l.n, momentum, l.bias_updates, 1);
+
+        if (l.scales) {
+            axpy_cpu(l.n, learning_rate / batch, l.scale_updates, 1, l.scales, 1);
+            scal_cpu(l.n, momentum, l.scale_updates, 1);
+        }
+    }
+
+    if (l.deform && l.weight_deform) {
+        expand_array_cpu(l.weights, l.weight_deform, l.nweights, 4);
+        if (l.rotate) rotate_weights_cpu(l.weight_deform, l.weights, l.nweights, l.n, l.size, 0);
+        else if (l.sway) sway_and_flip_weights_cpu(l.weight_deform, l.weights, l.nweights, l.n, l.size, l.angle, 0);
+        else if (l.stretch) stretch_weights_cpu(l.weight_deform, l.weights, l.nweights, l.n, l.size, 0, 0);
+        else if (l.stretch_sway) stretch_sway_flip_weights_cpu(l.weight_deform, l.weights, l.nweights, l.n, l.size, l.angle, 0);
+    }
+
+    if (l.clip) {
+        constrain_cpu(l.nweights, l.clip, l.weights);
     }
 }
 

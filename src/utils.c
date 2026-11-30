@@ -1,8 +1,10 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "dn_float.h"
 #include "utils.h"
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #ifndef _USE_MATH_DEFINES
@@ -208,10 +210,11 @@ void pm(int M, int N, float *A)
 
 void find_replace(const char* str, char* orig, char* rep, char* output)
 {
-    char* buffer = (char*)calloc(8192, sizeof(char));
+    /* checked allocation and bounded copy (paths may be longer than the buffer) */
+    char* buffer = (char*)xcalloc(8192, sizeof(char));
     char *p;
 
-    sprintf(buffer, "%s", str);
+    snprintf(buffer, 8192, "%s", str);
     if (!(p = strstr(buffer, orig))) {  // Is 'orig' even in 'str'?
         sprintf(output, "%s", buffer);
         free(buffer);
@@ -255,13 +258,12 @@ char *strlaststr(char *haystack, char *needle)
 
 void find_replace_extension(char *str, char *orig, char *rep, char *output)
 {
-    char* buffer = (char*)calloc(8192, sizeof(char));
+    /* checked allocation, bounded copy, and no pointer arithmetic on NULL when 'orig' is absent */
+    char* buffer = (char*)xcalloc(8192, sizeof(char));
 
-    sprintf(buffer, "%s", str);
+    snprintf(buffer, 8192, "%s", str);
     char *p = strlaststr(buffer, orig);
-    int offset = (p - buffer);
-    int chars_from_end = strlen(buffer) - offset;
-    if (!p || chars_from_end != strlen(orig)) {  // Is 'orig' even in 'str' AND is 'orig' found at the end of 'str'?
+    if (!p || strlen(buffer) - (size_t)(p - buffer) != strlen(orig)) {  // Is 'orig' even in 'str' AND is 'orig' found at the end of 'str'?
         sprintf(output, "%s", buffer);
         free(buffer);
         return;
@@ -562,7 +564,7 @@ char *copy_string(char *s)
         return NULL;
     }
     char* copy = (char*)xmalloc(strlen(s) + 1);
-    strncpy(copy, s, strlen(s)+1);
+    memcpy(copy, s, strlen(s)+1);
     return copy;
 }
 
@@ -1014,7 +1016,7 @@ int check_array_is_nan(float *arr, int size)
 {
     int i;
     for (i = 0; i < size; ++i) {
-        if (isnan(arr[i])) return 1;
+        if (dn_isnan(arr[i])) return 1;
     }
     return 0;
 }
@@ -1023,7 +1025,7 @@ int check_array_is_inf(float *arr, int size)
 {
     int i;
     for (i = 0; i < size; ++i) {
-        if (isinf(arr[i])) return 1;
+        if (dn_isinf(arr[i])) return 1;
     }
     return 0;
 }
@@ -1092,7 +1094,7 @@ unsigned long custom_hash(char *str)
     unsigned long hash = 5381;
     int c;
 
-    while (c = *str++)
+    while ((c = *str++))
         hash = ((hash << 5) + hash) + c; /* hash * 33 + c */
 
     return hash;
@@ -1101,4 +1103,16 @@ unsigned long custom_hash(char *str)
 bool is_live_stream(const char * path){
     const char *url_schema = "://";
     return (NULL != strstr(path, url_schema));
+}
+
+/* append one line to bad_label.list (formatted, no shell and no fixed-size buffer) */
+void dn_bad_label(const char *fmt, ...)
+{
+    va_list ap;
+    FILE *f = fopen("bad_label.list", "a");
+    if (!f) return;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fclose(f);
 }

@@ -12,17 +12,18 @@
 
 static void increment_layer(layer *l, int steps)
 {
+    /* skip NULL buffers (pointer arithmetic on NULL is undefined behaviour; UBSan) */
     int num = l->outputs*l->batch*steps;
-    l->output += num;
-    l->delta += num;
-    l->x += num;
-    l->x_norm += num;
+    if (l->output) l->output += num;
+    if (l->delta) l->delta += num;
+    if (l->x) l->x += num;
+    if (l->x_norm) l->x_norm += num;
 
 #ifdef GPU
-    l->output_gpu += num;
-    l->delta_gpu += num;
-    l->x_gpu += num;
-    l->x_norm_gpu += num;
+    if (l->output_gpu) l->output_gpu += num;
+    if (l->delta_gpu) l->delta_gpu += num;
+    if (l->x_gpu) l->x_gpu += num;
+    if (l->x_norm_gpu) l->x_norm_gpu += num;
 #endif
 }
 
@@ -198,55 +199,51 @@ void forward_crnn_layer(layer l, network_state state)
 
 void backward_crnn_layer(layer l, network_state state)
 {
+    /* port of backward_crnn_layer_gpu (GPU is the reference) */
     network_state s = {0};
     s.train = state.train;
     s.workspace = state.workspace;
     s.net = state.net;
-    //s.index = state.index;
     int i;
     layer input_layer = *(l.input_layer);
     layer self_layer = *(l.self_layer);
     layer output_layer = *(l.output_layer);
-
-    increment_layer(&input_layer, l.steps-1);
-    increment_layer(&self_layer, l.steps-1);
-    increment_layer(&output_layer, l.steps-1);
-
+    increment_layer(&input_layer,  l.steps - 1);
+    increment_layer(&self_layer,   l.steps - 1);
+    increment_layer(&output_layer, l.steps - 1);
+    float *init_state = l.state;
     l.state += l.hidden*l.batch*l.steps;
     for (i = l.steps-1; i >= 0; --i) {
-        copy_cpu(l.hidden * l.batch, input_layer.output, 1, l.state, 1);
-        axpy_cpu(l.hidden * l.batch, 1, self_layer.output, 1, l.state, 1);
-
         s.input = l.state;
         s.delta = self_layer.delta;
         backward_convolutional_layer(output_layer, s);
 
         l.state -= l.hidden*l.batch;
-        /*
-           if(i > 0){
-           copy_cpu(l.hidden * l.batch, input_layer.output - l.hidden*l.batch, 1, l.state, 1);
-           axpy_cpu(l.hidden * l.batch, 1, self_layer.output - l.hidden*l.batch, 1, l.state, 1);
-           }else{
-           fill_cpu(l.hidden * l.batch, 0, l.state, 1);
-           }
-         */
+
+        copy_cpu(l.hidden*l.batch, self_layer.delta, 1, input_layer.delta, 1);
 
         s.input = l.state;
         s.delta = self_layer.delta - l.hidden*l.batch;
         if (i == 0) s.delta = 0;
         backward_convolutional_layer(self_layer, s);
 
-        copy_cpu(l.hidden*l.batch, self_layer.delta, 1, input_layer.delta, 1);
         if (i > 0 && l.shortcut) axpy_cpu(l.hidden*l.batch, 1, self_layer.delta, 1, self_layer.delta - l.hidden*l.batch, 1);
         s.input = state.input + i*l.inputs*l.batch;
-        if(state.delta) s.delta = state.delta + i*l.inputs*l.batch;
+        if (state.delta) s.delta = state.delta + i*l.inputs*l.batch;
         else s.delta = 0;
         backward_convolutional_layer(input_layer, s);
 
-        increment_layer(&input_layer, -1);
-        increment_layer(&self_layer, -1);
+        if (state.net.try_fix_nan) {
+            fix_nan_and_inf_cpu(output_layer.delta, output_layer.inputs * output_layer.batch);
+            fix_nan_and_inf_cpu(self_layer.delta, self_layer.inputs * self_layer.batch);
+            fix_nan_and_inf_cpu(input_layer.delta, input_layer.inputs * input_layer.batch);
+        }
+
+        increment_layer(&input_layer,  -1);
+        increment_layer(&self_layer,   -1);
         increment_layer(&output_layer, -1);
     }
+    fill_cpu(l.hidden * l.batch, 0, init_state, 1);   /* clean l.state, as the GPU does */
 }
 
 #ifdef GPU

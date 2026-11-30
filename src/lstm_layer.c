@@ -12,17 +12,18 @@
 
 static void increment_layer(layer *l, int steps)
 {
+    /* skip NULL buffers (pointer arithmetic on NULL is undefined behaviour; UBSan) */
     int num = l->outputs*l->batch*steps;
-    l->output += num;
-    l->delta += num;
-    l->x += num;
-    l->x_norm += num;
+    if (l->output) l->output += num;
+    if (l->delta) l->delta += num;
+    if (l->x) l->x += num;
+    if (l->x_norm) l->x_norm += num;
 
 #ifdef GPU
-    l->output_gpu += num;
-    l->delta_gpu += num;
-    l->x_gpu += num;
-    l->x_norm_gpu += num;
+    if (l->output_gpu) l->output_gpu += num;
+    if (l->delta_gpu) l->delta_gpu += num;
+    if (l->x_gpu) l->x_gpu += num;
+    if (l->x_norm_gpu) l->x_norm_gpu += num;
 #endif
 }
 
@@ -91,6 +92,7 @@ layer make_lstm_layer(int batch, int inputs, int outputs, int steps, int batch_n
     l.outputs = outputs;
 
     l.output = (float*)xcalloc(outputs * batch * steps, sizeof(float));
+    l.delta = (float*)xcalloc(outputs * batch * steps, sizeof(float));   /* CPU training needs it */
     l.state = (float*)xcalloc(outputs * batch, sizeof(float));
 
     l.forward = forward_lstm_layer;
@@ -172,6 +174,7 @@ void update_lstm_layer(layer l, int batch, float learning_rate, float momentum, 
 void forward_lstm_layer(layer l, network_state state)
 {
     network_state s = { 0 };
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -259,6 +262,7 @@ void forward_lstm_layer(layer l, network_state state)
 void backward_lstm_layer(layer l, network_state state)
 {
     network_state s = { 0 };
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -416,6 +420,7 @@ void update_lstm_layer_gpu(layer l, int batch, float learning_rate, float moment
 void forward_lstm_layer_gpu(layer l, network_state state)
 {
     network_state s = { 0 };
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -503,6 +508,7 @@ void forward_lstm_layer_gpu(layer l, network_state state)
 void backward_lstm_layer_gpu(layer l, network_state state)
 {
     network_state s = { 0 };
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;

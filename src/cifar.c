@@ -151,6 +151,7 @@ void test_cifar(char *filename, char *weightfile)
     clock_t time;
     float avg_acc = 0;
     float avg_top5 = 0;
+    (void)avg_top5;   /* -Wunused */
     data test = load_cifar10_data("data/cifar/cifar-10-batches-bin/test_batch.bin");
 
     time=clock();

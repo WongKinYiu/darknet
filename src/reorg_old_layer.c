@@ -71,8 +71,8 @@ void resize_reorg_old_layer(layer *l, int w, int h)
 #ifdef GPU
     cuda_free(l->output_gpu);
     cuda_free(l->delta_gpu);
-    l->output_gpu  = cuda_make_array(l->output, output_size);
-    l->delta_gpu   = cuda_make_array(l->delta,  output_size);
+    l->output_gpu  = cuda_make_array(NULL, output_size);   /* contents are recomputed - no host push */
+    l->delta_gpu   = cuda_make_array(NULL,  output_size);   /* contents are recomputed - no host push */
 #endif
 }
 

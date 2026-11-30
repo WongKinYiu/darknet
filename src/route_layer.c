@@ -71,8 +71,8 @@ void resize_route_layer(route_layer *l, network *net)
 #ifdef GPU
     cuda_free(l->output_gpu);
     cuda_free(l->delta_gpu);
-    l->output_gpu  = cuda_make_array(l->output, l->outputs*l->batch);
-    l->delta_gpu   = cuda_make_array(l->delta,  l->outputs*l->batch);
+    l->output_gpu  = cuda_make_array(NULL, l->outputs*l->batch);   /* contents are recomputed - no host push */
+    l->delta_gpu   = cuda_make_array(NULL,  l->outputs*l->batch);   /* contents are recomputed - no host push */
 #endif
 
 }
@@ -131,11 +131,9 @@ void forward_route_layer_gpu(const route_layer l, network_state state)
         float *input = state.net.layers[index].output_gpu;
         int input_size = l.input_sizes[i];
         int part_input_size = input_size / l.groups;
-        for(j = 0; j < l.batch; ++j){
-            //copy_ongpu(input_size, input + j*input_size, 1, l.output_gpu + offset + j*l.outputs, 1);
-            //simple_copy_ongpu(input_size, input + j*input_size, l.output_gpu + offset + j*l.outputs);
-            simple_copy_ongpu(part_input_size, input + j*input_size + part_input_size*l.group_id, l.output_gpu + offset + j*l.outputs);
-        }
+        /* one strided launch for the whole batch */
+        strided_batch_copy_gpu(part_input_size, l.batch, input + part_input_size*l.group_id, input_size, l.output_gpu + offset, l.outputs, 0);
+        (void)j;
         //offset += input_size;
         offset += part_input_size;
     }
@@ -150,10 +148,8 @@ void backward_route_layer_gpu(const route_layer l, network_state state)
         float *delta = state.net.layers[index].delta_gpu;
         int input_size = l.input_sizes[i];
         int part_input_size = input_size / l.groups;
-        for(j = 0; j < l.batch; ++j){
-            //axpy_ongpu(input_size, 1, l.delta_gpu + offset + j*l.outputs, 1, delta + j*input_size, 1);
-            axpy_ongpu(part_input_size, 1, l.delta_gpu + offset + j*l.outputs, 1, delta + j*input_size + part_input_size*l.group_id, 1);
-        }
+        strided_batch_copy_gpu(part_input_size, l.batch, l.delta_gpu + offset, l.outputs, delta + part_input_size*l.group_id, input_size, 1);
+        (void)j;
         //offset += input_size;
         offset += part_input_size;
     }

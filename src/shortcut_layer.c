@@ -53,6 +53,7 @@ layer make_shortcut_layer(int batch, int n, int *input_layers, int* input_sizes,
     if (l.nweights > 0) {
         l.weights = (float*)calloc(l.nweights, sizeof(float));
         float scale = sqrt(2. / l.nweights);
+        (void)scale;   /* -Wunused */
         for (i = 0; i < l.nweights; ++i) l.weights[i] = 1;// +0.01*rand_uniform(-1, 1);// scale*rand_uniform(-1, 1);   // rand_normal();
 
         if (train) l.weight_updates = (float*)calloc(l.nweights, sizeof(float));
@@ -116,11 +117,11 @@ void resize_shortcut_layer(layer *l, int w, int h, network *net)
 
 #ifdef GPU
     cuda_free(l->output_gpu);
-    l->output_gpu = cuda_make_array(l->output, l->outputs*l->batch);
+    l->output_gpu = cuda_make_array(NULL, l->outputs*l->batch);   /* contents are recomputed - no host push */
 
     if (l->train) {
         cuda_free(l->delta_gpu);
-        l->delta_gpu = cuda_make_array(l->delta, l->outputs*l->batch);
+        l->delta_gpu = cuda_make_array(NULL, l->outputs*l->batch);   /* contents are recomputed - no host push */
     }
 
     float **layers_output_gpu = (float **)calloc(l->n, sizeof(float *));
@@ -141,7 +142,7 @@ void resize_shortcut_layer(layer *l, int w, int h, network *net)
 
     if (l->activation == SWISH || l->activation == MISH) {
         cuda_free(l->activation_input_gpu);
-        l->activation_input_gpu = cuda_make_array(l->activation_input, l->batch*l->outputs);
+        l->activation_input_gpu = cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
     }
 #endif
 
@@ -188,13 +189,15 @@ void backward_shortcut_layer(const layer l, network_state state)
 
 void update_shortcut_layer(layer l, int batch, float learning_rate_init, float momentum, float decay)
 {
+    /* same as update_shortcut_layer_gpu - NaN/Inf handling, updates clipped to [-1, 1],
+       no weight decay, loss_scale */
+    (void)decay;
     if (l.nweights > 0) {
-        float learning_rate = learning_rate_init*l.learning_rate_scale;
-        //float momentum = a.momentum;
-        //float decay = a.decay;
-        //int batch = a.batch;
-
-        axpy_cpu(l.nweights, -decay*batch, l.weights, 1, l.weight_updates, 1);
+        const float loss_scale = (l.upd_loss_scale > 0) ? l.upd_loss_scale : 1.f;
+        const float learning_rate = learning_rate_init*l.learning_rate_scale / loss_scale;
+        reset_nan_and_inf_cpu(l.weight_updates, l.nweights);
+        fix_nan_and_inf_cpu(l.weights, l.nweights);
+        constrain_cpu(l.nweights, loss_scale, l.weight_updates);   /* clip the unscaled delta (x loss_scale) */
         axpy_cpu(l.nweights, learning_rate / batch, l.weight_updates, 1, l.weights, 1);
         scal_cpu(l.nweights, momentum, l.weight_updates, 1);
     }
@@ -252,7 +255,7 @@ void update_shortcut_layer_gpu(layer l, int batch, float learning_rate_init, flo
         fix_nan_and_inf(l.weights_gpu, l.nweights);
 
         //constrain_weight_updates_ongpu(l.nweights, 1, l.weights_gpu, l.weight_updates_gpu);
-        constrain_ongpu(l.nweights, 1, l.weight_updates_gpu, 1);
+        constrain_ongpu(l.nweights, loss_scale, l.weight_updates_gpu, 1);   /* clip the unscaled delta (x loss_scale) */
 
         /*
         cuda_pull_array_async(l.weights_gpu, l.weights, l.nweights);

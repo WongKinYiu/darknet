@@ -70,13 +70,15 @@ void forward_softmax_layer(const softmax_layer l, network_state net)
 
     if(net.truth && !l.noloss){
         softmax_x_ent_cpu(l.batch*l.inputs, l.output, net.truth, l.delta, l.loss);
+        /* scale only the loss delta computed here; deltas added by later layers are already scaled */
+        if (dn_loss_scale(&net.net) != 1) scal_cpu(l.batch*l.inputs, dn_loss_scale(&net.net), l.delta, 1);
         l.cost[0] = sum_array(l.loss, l.batch*l.inputs);
     }
 }
 
 void backward_softmax_layer(const softmax_layer l, network_state net)
 {
-    axpy_cpu(l.inputs*l.batch, 1, l.delta, 1, net.delta, 1);
+    axpy_cpu(l.inputs*l.batch, 1, l.delta, 1, net.delta, 1);   /* loss_scale applied in forward */
 }
 
 #ifdef GPU
@@ -112,6 +114,8 @@ void forward_softmax_layer_gpu(const softmax_layer l, network_state net)
             mask_gpu_new_api(l.batch*l.inputs, l.delta_gpu, SECRET_NUM, net.truth, 0);
             mask_gpu_new_api(l.batch*l.inputs, l.loss_gpu, SECRET_NUM, net.truth, 0);
         }
+        /* scale only the loss delta computed here (see forward_softmax_layer) */
+        if (dn_loss_scale(&net.net) != 1) scal_ongpu(l.batch*l.inputs, dn_loss_scale(&net.net), l.delta_gpu, 1);
         cuda_pull_array(l.loss_gpu, l.loss, l.batch*l.inputs);
         l.cost[0] = sum_array(l.loss, l.batch*l.inputs);
     }
@@ -119,7 +123,7 @@ void forward_softmax_layer_gpu(const softmax_layer l, network_state net)
 
 void backward_softmax_layer_gpu(const softmax_layer layer, network_state state)
 {
-    axpy_ongpu(layer.batch*layer.inputs, state.net.loss_scale, layer.delta_gpu, 1, state.delta, 1);
+    axpy_ongpu(layer.batch*layer.inputs, 1, layer.delta_gpu, 1, state.delta, 1);   /* loss_scale applied in forward */
 }
 
 #endif
@@ -240,6 +244,7 @@ void forward_contrastive_layer(contrastive_layer l, network_state state)
                 {
                     // find truth with max prob (only 1 label even if mosaic is used)
                     float max_truth = 0;
+                    (void)max_truth;   /* -Wunused */
                     int n;
                     for (n = 0; n < l.classes; ++n) {
                         const float truth_prob = state.truth[b*l.classes + n];
@@ -418,7 +423,7 @@ void forward_contrastive_layer(contrastive_layer l, network_state state)
 #ifdef GPU
         const int max_contr_size = (l.max_boxes*l.batch)*(l.max_boxes*l.batch);
         if (max_contr_size < contr_size) {
-            printf(" Error: too large number of bboxes: contr_size = %d > max_contr_size  = %d \n", contr_size, max_contr_size);
+            printf(" Error: too large number of bboxes: contr_size = %zu > max_contr_size  = %d \n", (size_t)contr_size, max_contr_size);
             error("Error!", DARKNET_LOC);
         }
         int *labels = NULL;
@@ -564,7 +569,7 @@ void forward_contrastive_layer(contrastive_layer l, network_state state)
 
 void backward_contrastive_layer(contrastive_layer l, network_state state)
 {
-    axpy_cpu(l.inputs*l.batch, 1, l.delta, 1, state.delta, 1);
+    axpy_cpu(l.inputs*l.batch, dn_loss_scale(&state.net), l.delta, 1, state.delta, 1);   /* loss_scale as on the GPU */
 }
 
 

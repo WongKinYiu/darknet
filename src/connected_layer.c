@@ -157,8 +157,16 @@ connected_layer make_connected_layer(int batch, int steps, int inputs, int outpu
     return l;
 }
 
-void update_connected_layer(connected_layer l, int batch, float learning_rate, float momentum, float decay)
+void update_connected_layer(connected_layer l, int batch, float learning_rate_init, float momentum, float decay)
 {
+    /* as update_connected_layer_gpu - learning_rate_scale, loss_scale divides the updates */
+    const float learning_rate = learning_rate_init * l.learning_rate_scale;
+    const float loss_scale = (l.upd_loss_scale > 0) ? l.upd_loss_scale : 1.f;
+    if (loss_scale != 1.0f) {
+        scal_cpu(l.inputs*l.outputs, 1.0f / loss_scale, l.weight_updates, 1);
+        scal_cpu(l.outputs, 1.0f / loss_scale, l.bias_updates, 1);
+        if (l.scale_updates) scal_cpu(l.outputs, 1.0f / loss_scale, l.scale_updates, 1);
+    }
     axpy_cpu(l.outputs, learning_rate/batch, l.bias_updates, 1, l.biases, 1);
     scal_cpu(l.outputs, momentum, l.bias_updates, 1);
 
@@ -183,26 +191,15 @@ void forward_connected_layer(connected_layer l, network_state state)
     float *b = l.weights;
     float *c = l.output;
     gemm(0,1,m,n,k,1,a,k,b,k,1,c,n);
+    /* same structure as forward_connected_layer_gpu (GPU is the reference): the shared
+       (cuDNN-semantics) batch-norm, which also adds the bias. */
     if(l.batch_normalize){
-        if(state.train){
-            mean_cpu(l.output, l.batch, l.outputs, 1, l.mean);
-            variance_cpu(l.output, l.mean, l.batch, l.outputs, 1, l.variance);
-
-            scal_cpu(l.outputs, .95f, l.rolling_mean, 1);
-            axpy_cpu(l.outputs, .05f, l.mean, 1, l.rolling_mean, 1);
-            scal_cpu(l.outputs, .95f, l.rolling_variance, 1);
-            axpy_cpu(l.outputs, .05f, l.variance, 1, l.rolling_variance, 1);
-
-            copy_cpu(l.outputs*l.batch, l.output, 1, l.x, 1);
-            normalize_cpu(l.output, l.mean, l.variance, l.batch, l.outputs, 1);
-            copy_cpu(l.outputs*l.batch, l.output, 1, l.x_norm, 1);
-        } else {
-            normalize_cpu(l.output, l.rolling_mean, l.rolling_variance, l.batch, l.outputs, 1);
-        }
-        scale_bias(l.output, l.scales, l.batch, l.outputs, 1);
+        forward_batchnorm_layer(l, state);
     }
-    for(i = 0; i < l.batch; ++i){
-        axpy_cpu(l.outputs, 1, l.biases, 1, l.output + i*l.outputs, 1);
+    else {
+        for(i = 0; i < l.batch; ++i){
+            axpy_cpu(l.outputs, 1, l.biases, 1, l.output + i*l.outputs, 1);
+        }
     }
     activate_array(l.output, l.outputs*l.batch, l.activation);
 }
@@ -210,18 +207,16 @@ void forward_connected_layer(connected_layer l, network_state state)
 void backward_connected_layer(connected_layer l, network_state state)
 {
     int i;
+    /* identical sequence to backward_connected_layer_gpu (GPU is the reference):
+       delta clipped to [-1, 1], bias gradient accumulated here AND again by the batch-norm
+       backward (the GPU/cuDNN path does the same; kept for compatibility). */
+    constrain_cpu(l.outputs*l.batch, dn_loss_scale(&state.net), l.delta);   /* clip the unscaled delta (x loss_scale) */
     gradient_array(l.output, l.outputs*l.batch, l.activation, l.delta);
     for(i = 0; i < l.batch; ++i){
         axpy_cpu(l.outputs, 1, l.delta + i*l.outputs, 1, l.bias_updates, 1);
     }
     if(l.batch_normalize){
-        backward_scale_cpu(l.x_norm, l.delta, l.batch, l.outputs, 1, l.scale_updates);
-
-        scale_bias(l.delta, l.scales, l.batch, l.outputs, 1);
-
-        mean_delta_cpu(l.delta, l.variance, l.batch, l.outputs, 1, l.mean_delta);
-        variance_delta_cpu(l.x, l.delta, l.mean, l.variance, l.batch, l.outputs, 1, l.variance_delta);
-        normalize_delta_cpu(l.x, l.mean, l.variance, l.mean_delta, l.variance_delta, l.batch, l.outputs, 1, l.delta);
+        backward_batchnorm_layer(l, state);
     }
 
     int m = l.outputs;
@@ -342,8 +337,8 @@ void forward_connected_layer_gpu(connected_layer l, network_state state)
     float * a = state.input;
     float * b = l.weights_gpu;
     float * c = l.output_gpu;
+    (void)m; (void)k; (void)n; (void)a; (void)b; (void)c;   /* used only without CUDNN */
 #ifdef CUDNN
-    float one = 1;    // alpha[0], beta[0]
     float alpha = 1, beta = 0;
 
     CHECK_CUDNN(cudnnConvolutionForward(cudnn_handle(),
@@ -376,7 +371,7 @@ void forward_connected_layer_gpu(connected_layer l, network_state state)
 void backward_connected_layer_gpu(connected_layer l, network_state state)
 {
     int i;
-    constrain_ongpu(l.outputs*l.batch, 1, l.delta_gpu, 1);
+    constrain_ongpu(l.outputs*l.batch, dn_loss_scale(&state.net), l.delta_gpu, 1);   /* clip the unscaled delta (x loss_scale) */
     gradient_array_ongpu(l.output_gpu, l.outputs*l.batch, l.activation, l.delta_gpu);
     for(i = 0; i < l.batch; ++i){
         axpy_ongpu(l.outputs, 1, l.delta_gpu + i*l.outputs, 1, l.bias_updates_gpu, 1);

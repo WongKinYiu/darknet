@@ -28,6 +28,7 @@
 #include "region_layer.h"
 #include "reorg_layer.h"
 #include "reorg_old_layer.h"
+#include "space_to_depth_layer.h"
 #include "rnn_layer.h"
 #include "route_layer.h"
 #include "shortcut_layer.h"
@@ -38,8 +39,12 @@
 #include "upsample_layer.h"
 #include "version.h"
 #include "yolo_layer.h"
+#include "yolo_af_layer.h"
+#include "xv_attention_layer.h"
+#include "xv_ops_layer.h"
 #include "gaussian_yolo_layer.h"
 #include "representation_layer.h"
+#include "conv_wgen.h"
 
 void empty_func(dropout_layer l, network_state state) {
     //l.output_gpu = state.input;
@@ -84,6 +89,13 @@ LAYER_TYPE string_to_layer_type(char * type)
         || strcmp(type, "[local_avgpool]") == 0) return LOCAL_AVGPOOL;
     if (strcmp(type, "[reorg3d]")==0) return REORG;
     if (strcmp(type, "[reorg]") == 0) return REORG_OLD;
+    if (strcmp(type, "[space_to_depth]") == 0 || strcmp(type, "[reorg_yolov7]") == 0) return SPACE_TO_DEPTH;
+    if (strcmp(type, "[yolo_af]") == 0) return YOLO_AF;   /* YOLOv9 anchor-free head level */
+    if (strcmp(type, "[attention]") == 0) return XV_ATTENTION;
+    if (!strcmp(type, "[xv_matmul]") || !strcmp(type, "[xv_softmax]") || !strcmp(type, "[xv_reduce]") || !strcmp(type, "[xv_norm]") ||
+        !strcmp(type, "[xv_moe]") || !strcmp(type, "[xv_const]") || !strcmp(type, "[xv_pad]") || !strcmp(type, "[xv_eltwise]") ||
+        !strcmp(type, "[xv_flatcat]") || !strcmp(type, "[xv_topk]") || !strcmp(type, "[xv_gather]") || !strcmp(type, "[xv_msda]") ||
+        !strcmp(type, "[xv_detr]") || !strcmp(type, "[xv_ctopk]") || !strcmp(type, "[xv_resize]") || !strcmp(type, "[xv_slice]")) return XV_OP;
     if (strcmp(type, "[avg]")==0
             || strcmp(type, "[avgpool]")==0) return AVGPOOL;
     if (strcmp(type, "[dropout]")==0) return DROPOUT;
@@ -245,6 +257,22 @@ convolutional_layer parse_convolutional(list *options, size_params params)
         layer.eps = params.net.eps;
     }
 
+    /* RepOpt (Ding et al. 2022) - a plain 3x3 conv trained like conv3x3 * alpha + conv1x1 * beta (+ identity):
+       the official optimiser multiplies its weight gradient by alpha^2 (+ beta^2 at the kernel centre) */
+    layer.repopt = option_find_int_quiet(options, "repopt", 0);
+    layer.repopt_alpha = option_find_float_quiet(options, "repopt_alpha", 1.f);
+    layer.repopt_beta = option_find_float_quiet(options, "repopt_beta", 1.f);
+    if (layer.repopt && (size % 2 == 0 || layer.groups != 1)) error("repopt=1 needs an odd kernel size and groups=1", DARKNET_LOC);
+    /* kmask = bit mask of the kernel positions (bit y*size+x) that exist - a PBConv small-kernel branch
+       (kh x kw at an offset inside the size x size window) as a masked conv; the other weights stay 0 */
+    layer.kmask = option_find_int_quiet(options, "kmask", 0);
+    if (layer.kmask && (layer.kmask >> (size * size)))
+        error("kmask has bits beyond size*size", DARKNET_LOC);
+    /* bias=0 - conv without bias (QARepVGG 1x1 branch), only with batch_normalize=0 */
+    layer.nobias = !option_find_int_quiet(options, "bias", 1);
+    if (layer.nobias && layer.batch_normalize) error("bias=0 needs batch_normalize=0", DARKNET_LOC);
+    /* wgen = re-parameterised kernel (src/conv_wgen.c) */
+    conv_wgen_setup(&layer, conv_wgen_type(option_find_str_quiet(options, "wgen", "")));
     return layer;
 }
 
@@ -432,7 +460,8 @@ float *get_classes_multipliers(char *cpc, const int classes, const float max_del
             if (counters_per_class[i] < 1) counters_per_class[i] = 1;
             if (max_counter < counters_per_class[i]) max_counter = counters_per_class[i];
         }
-        classes_multipliers = (float *)calloc(classes_counters, sizeof(float));
+        if (classes_counters <= 0) error("Error: counters_per_class is empty", DARKNET_LOC);
+        classes_multipliers = (float *)calloc((size_t)classes_counters, sizeof(float));
         for (i = 0; i < classes_counters; ++i) {
             classes_multipliers[i] = max_counter / counters_per_class[i];
             if(classes_multipliers[i] > max_delta) classes_multipliers[i] = max_delta;
@@ -466,6 +495,22 @@ layer parse_yolo(list *options, size_params params)
     l.scale_x_y = option_find_float_quiet(options, "scale_x_y", 1);
     l.objectness_smooth = option_find_int_quiet(options, "objectness_smooth", 0);
     l.new_coords = option_find_int_quiet(options, "new_coords", 0);
+    l.yolo_aux = option_find_int_quiet(options, "aux", 0);
+    l.xv_topk = option_find_int_quiet(options, "topk", 0);   /* NMS-free (one2one) head */
+    {   /* YOLOv7 OTA loss; gains are the final official values (hyp * 3/nl, cls * nc/80, obj * (img/640)^2) */
+        const char *ls = option_find_str_quiet(options, "loss", "darknet");
+        if (strcmp(ls, "ota") == 0) {
+            l.ota = 1;
+            if (!l.new_coords || l.scale_x_y != 2.f) error("[yolo] loss=ota needs new_coords=1 and scale_x_y=2", DARKNET_LOC);
+        } else if (strcmp(ls, "darknet") != 0) error("[yolo] loss must be darknet or ota", DARKNET_LOC);
+        l.ota_box = option_find_float_quiet(options, "ota_box", .05f);
+        l.ota_obj = option_find_float_quiet(options, "ota_obj", .7f);
+        l.ota_cls = option_find_float_quiet(options, "ota_cls", .3f);
+        l.ota_balance = option_find_float_quiet(options, "ota_balance", 1.f);
+        l.ota_anchor_t = option_find_float_quiet(options, "ota_anchor_t", 4.f);
+        l.ota_topk = option_find_int_quiet(options, "ota_topk", 0);
+        l.ota_aux_weight = option_find_float_quiet(options, "ota_aux_weight", .25f);
+    }
     l.iou_normalizer = option_find_float_quiet(options, "iou_normalizer", 0.75);
     l.obj_normalizer = option_find_float_quiet(options, "obj_normalizer", 1);
     l.cls_normalizer = option_find_float_quiet(options, "cls_normalizer", 1);
@@ -794,6 +839,56 @@ layer parse_reorg(list *options, size_params params)
     return layer;
 }
 
+/* [yolo_af] (YOLOv9 DDetect / DualDDetect level, src/yolo_af_layer.c); input = concat(4 x reg_max DFL logits,
+   classes logits). loss=tal: official TaskAlignedAssigner loss (src/yolo_tal.c), aux=1: PGI auxiliary set */
+layer parse_yolo_af(list *options, size_params params)
+{
+    const int classes = option_find_int(options, "classes", 80);
+    const int reg_max = option_find_int_quiet(options, "reg_max", 16);
+    const int max_boxes = option_find_int_quiet(options, "max", 1000);
+    if (!(params.h && params.w && params.c)) error("Layer before [yolo_af] layer must output image.", DARKNET_LOC);
+    if (params.c != 4 * reg_max + classes) {
+        fprintf(stderr, "[yolo_af]: input has %d channels, expected 4 x reg_max + classes = %d\n", params.c, 4 * reg_max + classes);
+        error("[yolo_af]: wrong input channels", DARKNET_LOC);
+    }
+    if (reg_max > 32) error("[yolo_af]: reg_max <= 32", DARKNET_LOC);
+    layer l = make_yolo_af_layer(params.batch, params.w, params.h, classes, reg_max, max_boxes);
+    l.yolo_aux = option_find_int_quiet(options, "aux", 0);
+    l.xv_topk = option_find_int_quiet(options, "topk", 0);   /* NMS-free (one2one) head */
+    char *loss = option_find_str_quiet(options, "loss", 0);
+    l.tal = loss && strcmp(loss, "tal") == 0;
+    l.tal_topk = option_find_int_quiet(options, "tal_topk", 10);
+    l.tal_alpha = option_find_float_quiet(options, "tal_alpha", 0.5f);
+    l.tal_beta = option_find_float_quiet(options, "tal_beta", 6.0f);
+    l.tal_box = option_find_float_quiet(options, "tal_box", 7.5f);
+    l.tal_cls = option_find_float_quiet(options, "tal_cls", 0.5f);
+    l.tal_dfl = option_find_float_quiet(options, "tal_dfl", 1.5f);
+    l.tal_aux_weight = option_find_float_quiet(options, "tal_aux_weight", 0.25f);
+    l.nms_kind = GREEDY_NMS;
+    l.beta_nms = 0.6f;
+    return l;
+}
+
+static void forward_silence_input(const layer l, network_state state)   /* [silence] as layer 0 */
+{
+    memcpy(l.output, state.input, (size_t)l.batch * l.outputs * sizeof(float));
+}
+#ifdef GPU
+static void forward_silence_input_gpu(const layer l, network_state state)
+{
+    simple_copy_ongpu(l.batch * l.outputs, state.input, l.output_gpu);
+}
+#endif
+
+/* [space_to_depth] (YOLOv7 ReOrg, stride 2) */
+layer parse_space_to_depth(list *options, size_params params)
+{
+    int stride = option_find_int_quiet(options, "stride", 2);
+    if (stride != 2) error("[space_to_depth]: only stride=2 is supported", DARKNET_LOC);
+    if (!(params.h && params.w && params.c)) error("Layer before [space_to_depth] layer must output image.", DARKNET_LOC);
+    return make_space_to_depth_layer(params.batch, params.w, params.h, params.c, option_find_int_quiet(options, "reverse", 0));   /* reverse=1 depth to space */
+}
+
 layer parse_reorg_old(list *options, size_params params)
 {
     printf("\n reorg_old \n");
@@ -855,6 +950,13 @@ maxpool_layer parse_maxpool(list *options, size_params params)
 
     maxpool_layer layer = make_maxpool_layer(batch, h, w, c, size, stride_x, stride_y, padding, maxpool_depth, out_channels, antialiasing, avgpool, params.train);
     layer.maxpool_zero_nonmax = option_find_int_quiet(options, "maxpool_zero_nonmax", 0);
+    if (option_find_int_quiet(options, "xv_zero_pad", 0)) {   /* zero padding takes part in the max (ZeroPad2d + MaxPool2d) */
+        if (maxpool_depth || avgpool) error("[maxpool] xv_zero_pad: plain max pooling only", DARKNET_LOC);
+        layer.forward = forward_maxpool_layer_xv_zero_pad;
+#ifdef GPU
+        layer.forward_gpu = forward_maxpool_layer_xv_zero_pad_gpu;
+#endif
+    }
     return layer;
 }
 
@@ -930,14 +1032,14 @@ layer parse_shortcut(list *options, size_params params, network net)
     WEIGHTS_NORMALIZATION_T weights_normalization = NO_NORMALIZATION;
     if (strcmp(weights_normalization_str, "relu") == 0 || strcmp(weights_normalization_str, "avg_relu") == 0) weights_normalization = RELU_NORMALIZATION;
     else if (strcmp(weights_normalization_str, "softmax") == 0) weights_normalization = SOFTMAX_NORMALIZATION;
-    else if (strcmp(weights_type_str, "none") != 0) {
+    else if (strcmp(weights_normalization_str, "none") != 0) {
         printf("Error: Incorrect weights_normalization = %s \n Use one of: none, relu, softmax \n", weights_normalization_str);
         error("Error!", DARKNET_LOC);
     }
 
     char *l = option_find(options, "from");
+    if (!l) error("Shortcut Layer must specify input layers: from = ...", DARKNET_LOC);   /* check before strlen */
     int len = strlen(l);
-    if (!l) error("Route Layer must specify input layers: from = ...", DARKNET_LOC);
     int n = 1;
     int i;
     for (i = 0; i < len; ++i) {
@@ -998,6 +1100,11 @@ layer parse_scale_channels(list *options, size_params params, network net)
     layer from = net.layers[index];
 
     layer s = make_scale_channels_layer(batch, index, params.w, params.h, params.c, from.out_w, from.out_h, from.out_c, scale_wh);
+    const char *op = option_find_str_quiet(options, "op", "mul");
+    if (strcmp(op, "add") == 0) {
+        if (scale_wh) error("[scale_channels] op=add supports only per-channel (scale_wh=0)", DARKNET_LOC);
+        s.scale_add = 1;
+    } else if (strcmp(op, "mul") != 0) error("[scale_channels] op must be mul or add", DARKNET_LOC);
 
     char *activation_s = option_find_str_quiet(options, "activation", "linear");
     ACTIVATION activation = get_activation(activation_s);
@@ -1177,7 +1284,14 @@ void parse_net_options(list *options, network *net)
     *net->cur_iteration = 0;
     *net->cuda_graph_ready = 0;
     net->use_cuda_graph = option_find_int_quiet(options, "use_cuda_graph", 0);
-    net->loss_scale = option_find_float_quiet(options, "loss_scale", 1);
+    net->mixed_precision = option_find_int_quiet(options, "mixed_precision", 0);
+    /* with mixed_precision=1, loss_scale is the initial value of the dynamic scale */
+    net->loss_scale = option_find_float_quiet(options, "loss_scale", net->mixed_precision ? 1024 : 1);
+    net->loss_scale_growth_interval = option_find_int_quiet(options, "loss_scale_growth_interval", 1000);
+    if (net->mixed_precision) {
+        net->loss_scale_state = (float*)xcalloc(4, sizeof(float));
+        net->loss_scale_state[0] = net->loss_scale;
+    }
     net->dynamic_minibatch = option_find_int_quiet(options, "dynamic_minibatch", 0);
     net->optimized_memory = option_find_int_quiet(options, "optimized_memory", 0);
     net->workspace_size_limit = (size_t)1024*1024 * option_find_float_quiet(options, "workspace_size_limit_MB", 1024);  // 1024 MB by default
@@ -1206,10 +1320,97 @@ void parse_net_options(list *options, network *net)
     else if (cutmix) net->mixup = 2;
     else if (mosaic) net->mixup = 3;
     net->letter_box = option_find_int_quiet(options, "letter_box", 0);
+    {   /* preprocessing of the converted families (src/xv_preproc.cpp) */
+        xv_preproc *x = &net->xv;
+        char *mode = option_find_str_quiet(options, "xv_resize", "letterbox");
+        x->mode = !strcmp(mode, "stretch") ? 1 : 0;
+        if (strcmp(mode, "stretch") && strcmp(mode, "letterbox")) error("[net] xv_resize: letterbox or stretch", DARKNET_LOC);
+        x->first_ceil = option_find_int_quiet(options, "xv_first_ceil", 0);
+        x->first_interp = option_find_int_quiet(options, "xv_first_linear", 0);
+        x->shrink = option_find_int_quiet(options, "xv_shrink", 0);
+        x->square = option_find_int_quiet(options, "xv_square", 0);
+        char *si = option_find_str_quiet(options, "xv_interp", "linear");
+        x->stretch_interp = !strcmp(si, "cubic") ? 1 : !strcmp(si, "pil_bilinear") ? 2 : !strcmp(si, "torch_bilinear") ? 3 : 0;
+        if (strcmp(si, "linear") && x->stretch_interp == 0) error("[net] xv_interp: linear, cubic, pil_bilinear or torch_bilinear", DARKNET_LOC);
+        x->gain_xy = option_find_int_quiet(options, "xv_gain_xy", x->mode == 1);
+        x->int_pad = option_find_int_quiet(options, "xv_int_pad", 0);
+        x->class_map = option_find_int_quiet(options, "xv_class_map", 0);
+        x->norm = 0;
+        x->mean[0] = x->mean[1] = x->mean[2] = 0; x->std[0] = x->std[1] = x->std[2] = 1;
+        char *ms = option_find_str_quiet(options, "xv_mean", 0), *ss = option_find_str_quiet(options, "xv_std", 0);
+        if (ms || ss) {
+            if (!ms || !ss || sscanf(ms, "%f,%f,%f", &x->mean[0], &x->mean[1], &x->mean[2]) != 3 ||
+                sscanf(ss, "%f,%f,%f", &x->std[0], &x->std[1], &x->std[2]) != 3) error("[net] xv_mean / xv_std: 3 comma-separated values each", DARKNET_LOC);
+            x->norm = 1;
+        }
+    }
     net->mosaic_bound = option_find_int_quiet(options, "mosaic_bound", 0);
     net->contrastive = option_find_int_quiet(options, "contrastive", 0);
     net->contrastive_jit_flip = option_find_int_quiet(options, "contrastive_jit_flip", 0);
     net->contrastive_color = option_find_int_quiet(options, "contrastive_color", 0);
+    {   /* official YOLOv7 augmentation; defaults = data/hyp.scratch.p5.yaml */
+        v7aug_params *v = &net->v7aug;
+        v7opt_params *o = &net->v7opt;   /* official YOLOv7 optimiser; defaults = hyp.scratch.p5.yaml */
+        o->enable = option_find_int_quiet(options, "v7_optimizer", 0);
+        o->epochs = option_find_int_quiet(options, "epochs", 300);
+        o->nbs = option_find_int_quiet(options, "nbs", 64);
+        o->ema = option_find_int_quiet(options, "v7_ema", 1);
+        o->warmup_min = option_find_int_quiet(options, "v7_warmup_min", 1000);   /* official: 1000 (tests only) */
+        o->save_every = option_find_int_quiet(options, "v7_save_every", 10);     /* keep _ema_epNNN.weights every N epochs */
+        o->lr_lag = option_find_int_quiet(options, "v7_lr_lag", 1);   /* official: after warmup epoch e trains at lf(e-1) */
+        {   /* YOLOv9 train.py / train_dual.py differences */
+            char *sch = option_find_str_quiet(options, "v7_lr_schedule", "cosine");
+            o->lr_linear = strcmp(sch, "linear") == 0;
+            if (!o->lr_linear && strcmp(sch, "cosine") != 0) error("v7_lr_schedule: cosine | linear", DARKNET_LOC);
+            char *acc = option_find_str_quiet(options, "v7_accumulate", "mod");
+            o->accumulate_since = strcmp(acc, "since") == 0;
+            if (!o->accumulate_since && strcmp(acc, "mod") != 0) error("v7_accumulate: mod | since", DARKNET_LOC);
+            o->clip_grad = option_find_float_quiet(options, "v7_clip_grad", 0);
+        }
+        o->test_every = option_find_int_quiet(options, "v7_test", 1);              /* test the EMA every N epochs (0: off; the last epoch always) */
+        o->test_batch = option_find_int_quiet(options, "v7_test_batch", 0);        /* rect batch shapes (0: 2 x per-GPU batch, official) */
+        o->test_infer_batch = option_find_int_quiet(options, "v7_test_infer_batch", 0);    /* images per forward; 0: 8 x 640^2 / (w h) */
+        o->test_nms = option_find_float_quiet(options, "v7_test_nms", 0.6f);        /* train.py -> test.test(): iou_thres 0.6 */
+        o->lrf = option_find_float_quiet(options, "lrf", 0.1f);
+        o->momentum = option_find_float_quiet(options, "momentum", 0.937f);
+        o->warmup_epochs = option_find_float_quiet(options, "warmup_epochs", 3.0f);
+        o->warmup_momentum = option_find_float_quiet(options, "warmup_momentum", 0.8f);
+        o->warmup_bias_lr = option_find_float_quiet(options, "warmup_bias_lr", 0.1f);
+        o->ema_decay = option_find_float_quiet(options, "ema_decay", 0.9999f);
+        o->ema_tau = option_find_float_quiet(options, "ema_tau", 2000.f);
+        net->bn_eps = option_find_float_quiet(options, "bn_eps", .00001f);
+        net->sync_bn = option_find_int_quiet(options, "sync_bn", 0);
+        net->bn_momentum = option_find_float_quiet(options, "bn_momentum", .01f);
+        v->enable = option_find_int_quiet(options, "yolov7_aug", 0);
+        {   /* aug_style=yolov9: YOLOv9 pipeline (defaults: data/hyps/hyp.scratch-high.yaml, no mosaic9 / paste_in) */
+            char *st = option_find_str_quiet(options, "aug_style", "yolov7");
+            v->v9 = strcmp(st, "yolov9") == 0;
+            if (!v->v9 && strcmp(st, "yolov7") != 0) error("aug_style: yolov7 | yolov9", DARKNET_LOC);
+        }
+        v->albumentations = option_find_int_quiet(options, "aug_albumentations", v->v9);
+        v->close_mosaic = option_find_int_quiet(options, "close_mosaic", 0);
+        v->mosaic_closed = 0;
+        v->workers = option_find_int_quiet(options, "aug_workers", 32);
+        v->mosaic = option_find_float_quiet(options, "aug_mosaic", 1.0f);
+        v->mosaic9 = option_find_float_quiet(options, "aug_mosaic9", v->v9 ? 0.0f : 0.2f);
+        v->mixup = option_find_float_quiet(options, "aug_mixup", 0.15f);
+        v->paste_in = option_find_float_quiet(options, "aug_paste_in", v->v9 ? 0.0f : 0.15f);
+        v->copy_paste = option_find_float_quiet(options, "aug_copy_paste", v->v9 ? 0.3f : 0.0f);
+        v->degrees = option_find_float_quiet(options, "aug_degrees", 0.0f);
+        v->translate = option_find_float_quiet(options, "aug_translate", v->v9 ? 0.1f : 0.2f);
+        v->scale = option_find_float_quiet(options, "aug_scale", 0.9f);
+        v->shear = option_find_float_quiet(options, "aug_shear", 0.0f);
+        v->perspective = option_find_float_quiet(options, "aug_perspective", 0.0f);
+        v->hsv_h = option_find_float_quiet(options, "aug_hsv_h", 0.015f);
+        v->hsv_s = option_find_float_quiet(options, "aug_hsv_s", 0.7f);
+        v->hsv_v = option_find_float_quiet(options, "aug_hsv_v", 0.4f);
+        v->flipud = option_find_float_quiet(options, "aug_flipud", 0.0f);
+        v->fliplr = option_find_float_quiet(options, "aug_fliplr", 0.5f);
+        {
+            const char *c = option_find_str_quiet(options, "aug_cache", 0);
+            v->cache = c ? copy_string((char *)c) : NULL;
+        }
+    }
     net->unsupervised = option_find_int_quiet(options, "unsupervised", 0);
     if (net->contrastive && mini_batch < 2) {
         error("Error: mini_batch size (batch/subdivisions) should be higher than 1 for Contrastive loss!", DARKNET_LOC);
@@ -1232,6 +1433,15 @@ void parse_net_options(list *options, network *net)
     char *policy_s = option_find_str(options, "policy", "constant");
     net->policy = get_policy(policy_s);
     net->burn_in = option_find_int_quiet(options, "burn_in", 0);
+    /* FP16 is used in training from this iteration on (default: iteration > 3*burn_in) */
+    net->mixed_precision_start = option_find_int_quiet(options, "mixed_precision_start", 3 * net->burn_in + 1);
+    if (net->mixed_precision) {
+        fprintf(stderr, " mixed precision training: dynamic loss scale (initial %g, x2 every %d good updates, /2 on overflow), FP16 from iteration %d\n",
+            net->loss_scale, net->loss_scale_growth_interval, net->mixed_precision_start);
+#if !defined(CUDNN_HALF)
+        fprintf(stderr, " warning: built without CUDNN_HALF - training stays FP32 (loss scaling only)\n");
+#endif
+    }
 #ifdef GPU
     if (net->gpu_index >= 0) {
         char device_name[1024];
@@ -1339,6 +1549,21 @@ void set_train_only_bn(network net)
 network parse_network_cfg(char *filename)
 {
     return parse_network_cfg_custom(filename, 0, 0);
+}
+
+/* [net] width / height of a cfg without building the network */
+void cfg_net_size(char *filename, int *w, int *h)
+{
+    list *sections = read_cfg(filename);
+    node *n = sections->front;
+    *w = *h = 0;
+    if (n) {
+        section *s = (section *)n->val;
+        *w = option_find_int_quiet(s->options, "width", 0);
+        *h = option_find_int_quiet(s->options, "height", 0);
+    }
+    for (n = sections->front; n; n = n->next) free_section((section *)n->val);
+    free_list(sections);
 }
 
 network parse_network_cfg_custom(char *filename, int batch, int time_steps)
@@ -1456,6 +1681,13 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
         }else if (lt == YOLO) {
             l = parse_yolo(options, params);
             l.keep_delta_gpu = 1;
+        }else if (lt == XV_OP) {
+            l = parse_xv_op(options, s->type, params.batch, params.index, &params.net);
+        }else if (lt == XV_ATTENTION) {
+            l = parse_xv_attention(options, params.batch, params.index, &params.net);
+        }else if (lt == YOLO_AF) {
+            l = parse_yolo_af(options, params);
+            l.keep_delta_gpu = 1;
         }else if (lt == GAUSSIAN_YOLO) {
             l = parse_gaussian_yolo(options, params);
             l.keep_delta_gpu = 1;
@@ -1480,6 +1712,8 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
             l = parse_reorg(options, params);        }
         else if (lt == REORG_OLD) {
             l = parse_reorg_old(options, params);
+        }else if (lt == SPACE_TO_DEPTH) {
+            l = parse_space_to_depth(options, params);
         }else if(lt == AVGPOOL){
             l = parse_avgpool(options, params);
         }else if(lt == ROUTE){
@@ -1520,6 +1754,28 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
             l.delta_gpu = net.layers[count-1].delta_gpu;
             l.keep_delta_gpu = 1;
 #endif
+        }
+        else if (lt == EMPTY && count == 0) {   /* identity copy of the network input (YOLOv9 Silence) */
+            layer empty_layer = {(LAYER_TYPE)0};
+            l = empty_layer;
+            l.type = EMPTY;
+            l.af_silence_input = 1;
+            l.w = l.out_w = params.w;
+            l.h = l.out_h = params.h;
+            l.c = l.out_c = params.c;
+            l.batch = params.batch;
+            l.inputs = l.outputs = params.inputs;
+            l.output = (float *)xcalloc((size_t)l.batch * l.outputs, sizeof(float));
+            l.delta = (float *)xcalloc((size_t)l.batch * l.outputs, sizeof(float));
+            l.forward = forward_silence_input;
+            l.backward = empty_func;
+#ifdef GPU
+            l.output_gpu = cuda_make_array(l.output, (size_t)l.batch * l.outputs);
+            l.delta_gpu = cuda_make_array(l.delta, (size_t)l.batch * l.outputs);
+            l.forward_gpu = forward_silence_input_gpu;
+            l.backward_gpu = empty_func;
+#endif
+            fprintf(stderr, "silence (copy of the network input)\n");
         }
         else if (lt == EMPTY) {
             layer empty_layer = {(LAYER_TYPE)0};
@@ -1639,6 +1895,8 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
 #endif // GPU
 
         l.clip = option_find_float_quiet(options, "clip", 0);
+        l.bn_eps = net.bn_eps;
+        l.bn_momentum = net.bn_momentum;
         l.dynamic_minibatch = net.dynamic_minibatch;
         l.onlyforward = option_find_int_quiet(options, "onlyforward", 0);
         l.dont_update = option_find_int_quiet(options, "dont_update", 0);
@@ -1651,6 +1909,11 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
         option_unused(options);
 
         if (l.stopbackward == 1) printf(" ------- previous layers are frozen ------- \n");
+
+        /* update_network[_gpu] skips layers with l.train == 0, and not every constructor sets it
+           (connected, rnn, gru, lstm, local, implicit, ...), so set it for every layer here.
+           params.train is 0 for frozen layers (stopbackward) and for inference-only networks. */
+        l.train = params.train;
 
         net.layers[count] = l;
         if (l.workspace_size > workspace_size) workspace_size = l.workspace_size;
@@ -1748,7 +2011,7 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
 
     net.outputs = get_network_output_size(net);
     net.output = get_network_output(net);
-    avg_outputs = avg_outputs / avg_counter;
+    avg_outputs = avg_counter ? avg_outputs / avg_counter : 0;   /* nets without conv layers */
     fprintf(stderr, "Total BFLOPS %5.3f \n", bflops);
     fprintf(stderr, "avg_outputs = %d \n", avg_outputs);
 #ifdef GPU
@@ -1758,7 +2021,7 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
     {
         int size = get_network_input_size(net) * net.batch;
         net.input_state_gpu = cuda_make_array(0, size);
-        if (cudaSuccess == cudaHostAlloc(&net.input_pinned_cpu, size * sizeof(float), cudaHostRegisterMapped)) net.input_pinned_cpu_flag = 1;
+        if (cudaSuccess == cudaHostAlloc((void **)&net.input_pinned_cpu, size * sizeof(float), cudaHostRegisterMapped)) net.input_pinned_cpu_flag = 1;
         else {
             cudaGetLastError(); // reset CUDA-error
             net.input_pinned_cpu = (float*)xcalloc(size, sizeof(float));
@@ -1778,8 +2041,10 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
             net.workspace = cuda_make_array(0, workspace_size / sizeof(float) + 1);
         }
         else {
-            net.workspace = (float*)xcalloc(1, workspace_size);
+            /* device memory: free_network() releases it with cudaFree() */
+            net.workspace = cuda_make_array(0, 1);
         }
+        if (net.mixed_precision) net.nonfinite_flag_gpu = cuda_make_int_array(1);   /* overflow flag */
     }
 #else
         if (workspace_size) {
@@ -1788,7 +2053,7 @@ network parse_network_cfg_custom(char *filename, int batch, int time_steps)
 #endif
 
     LAYER_TYPE lt = net.layers[net.n - 1].type;
-    if ((net.w % 32 != 0 || net.h % 32 != 0) && (lt == YOLO || lt == REGION || lt == DETECTION)) {
+    if ((net.w % 32 != 0 || net.h % 32 != 0) && (lt == YOLO || lt == YOLO_AF || lt == REGION || lt == DETECTION)) {
         printf("\n Warning: width=%d and height=%d in cfg-file must be divisible by 32 for default networks Yolo v1/v2/v3!!! \n\n",
             net.w, net.h);
     }
@@ -1890,7 +2155,6 @@ void save_implicit_weights(layer l, FILE *fp)
         //printf("\n pull_implicit_layer \n");
     }
 #endif
-    int i;
     //if(l.weight_updates) for (i = 0; i < l.nweights; ++i) printf(" %f, ", l.weight_updates[i]);
     //printf(" l.nweights = %d - update \n", l.nweights);
     //for (i = 0; i < l.nweights; ++i) printf(" %f, ", l.weights[i]);
@@ -1918,7 +2182,8 @@ void save_convolutional_weights(layer l, FILE *fp)
         fwrite(l.rolling_mean, sizeof(float), l.n, fp);
         fwrite(l.rolling_variance, sizeof(float), l.n, fp);
     }
-    fwrite(l.weights, sizeof(float), num, fp);
+    if (l.wgen) conv_wgen_save(&l, fp);   /* the generator tensors instead of the kernel */
+    else fwrite(l.weights, sizeof(float), num, fp);
     //if(l.adam){
     //    fwrite(l.m, sizeof(float), num, fp);
     //    fwrite(l.v, sizeof(float), num, fp);
@@ -2191,8 +2456,11 @@ void load_convolutional_weights(layer l, FILE *fp)
             fill_cpu(l.n, 0, l.rolling_variance, 1);
         }
     }
-    read_bytes = fread(l.weights, sizeof(float), num, fp);
+    if (l.wgen) conv_wgen_load(&l, fp);   /* generator tensors (src/conv_wgen.c); generates l.weights */
+    else read_bytes = fread(l.weights, sizeof(float), num, fp);
     if (read_bytes > 0 && read_bytes < l.n) printf("\n Warning: Unexpected end of wights-file! l.weights - l.index = %d \n", l.index);
+    if (l.kmask) conv_kmask_apply(l.weights, (size_t)num, l.size * l.size, l.kmask);   /* masked positions = 0 */
+    if (l.nobias) fill_cpu(l.n, 0, l.biases, 1);
     //if(l.adam){
     //    fread(l.m, sizeof(float), num, fp);
     //    fread(l.v, sizeof(float), num, fp);
@@ -2286,6 +2554,7 @@ void load_weights_upto(network *net, char *filename, int cutoff)
         if (l.type == IMPLICIT) {
             load_implicit_weights(l, fp);
         }
+        if (l.type == XV_OP) xv_op_load_weights(&l, fp);   /* [xv_const] data */
         if(l.type == CONNECTED){
             load_connected_weights(l, fp, transpose);
         }

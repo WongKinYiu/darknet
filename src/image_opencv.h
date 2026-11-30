@@ -23,6 +23,11 @@ typedef void* write_cv;
 mat_cv *load_image_mat_cv(const char *filename, int flag);
 image load_image_cv(char *filename, int channels);
 image load_image_resize(char *filename, int w, int h, int c, image *im);
+/* official YOLOv7 test-time preprocessing (utils/datasets.py load_image + letterbox(auto=False,
+   scaleup=False), pad 114, RGB/255). Returns the out_w x out_h image; gain/padw/padh map network-input pixels back
+   to the original image ((x - pad) / gain, as scale_coords). image_wh_cv: original size (EXIF-corrected). */
+image load_image_letterbox_yolov7(const char *path, int img_size, int out_w, int out_h, float *gain, float *padw, float *padh, int *w0, int *h0);
+int image_wh_cv(const char *path, int *w, int *h);
 int get_width_mat(mat_cv *mat);
 int get_height_mat(mat_cv *mat);
 void release_mat(mat_cv **mat);

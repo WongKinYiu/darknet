@@ -339,6 +339,7 @@ int compare_by_probs(const void *a_ptr, const void *b_ptr) {
 void draw_detections_v3(image im, detection *dets, int num, float thresh, char **names, image **alphabet, int classes, int ext_output)
 {
     static int frame_id = 0;
+    (void)frame_id;   /* -Wunused */
     frame_id++;
 
     int selected_detections_num;

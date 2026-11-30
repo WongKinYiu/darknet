@@ -5,6 +5,8 @@
 #include <assert.h>
 
 #include "network.h"
+#include "representation_layer.h"
+#include "yolov7_optim.h"
 #include "image.h"
 #include "data.h"
 #include "utils.h"
@@ -26,6 +28,7 @@
 #include "maxpool_layer.h"
 #include "reorg_layer.h"
 #include "reorg_old_layer.h"
+#include "space_to_depth_layer.h"
 #include "avgpool_layer.h"
 #include "cost_layer.h"
 #include "softmax_layer.h"
@@ -35,6 +38,9 @@
 #include "scale_channels_layer.h"
 #include "sam_layer.h"
 #include "yolo_layer.h"
+#include "yolo_af_layer.h"
+#include "xv_attention_layer.h"
+#include "xv_ops_layer.h"
 #include "gaussian_yolo_layer.h"
 #include "upsample_layer.h"
 #include "parser.h"
@@ -130,6 +136,7 @@ int get_sequence_value(network net)
 
 float get_current_rate(network net)
 {
+    if (net.v7opt.enable && net.v7state) return v7opt_current_lr(&net);
     int batch_num = get_current_batch(net);
     int i;
     float rate;
@@ -203,6 +210,8 @@ char *get_layer_string(LAYER_TYPE a)
             return "maxpool";
         case REORG:
             return "reorg";
+        case SPACE_TO_DEPTH:
+            return "space_to_depth";
         case AVGPOOL:
             return "avgpool";
         case SOFTMAX:
@@ -213,6 +222,12 @@ char *get_layer_string(LAYER_TYPE a)
             return "region";
         case YOLO:
             return "yolo";
+        case XV_ATTENTION:
+            return "attention";
+        case XV_OP:
+            return "xv_op";
+        case YOLO_AF:
+            return "yolo_af";
         case GAUSSIAN_YOLO:
             return "Gaussian_yolo";
         case DROPOUT:
@@ -274,7 +289,7 @@ void forward_network(network net, network_state state)
         state.index = i;
         layer l = net.layers[i];
         if(l.delta && state.train && l.train){
-            scal_cpu(l.outputs * l.batch, 0, l.delta, 1);
+            fill_cpu(l.outputs * l.batch, 0, l.delta, 1);   /* fill, as the GPU: scal by 0 would keep NaN/Inf */
         }
         //double time = get_time_point();
         l.forward(l, state);
@@ -292,13 +307,21 @@ void forward_network(network net, network_state state)
 
 void update_network(network net)
 {
+    /* same control flow as update_network_gpu (sequence batch, l.t for adam, deform
+       switched off after max_batches/2, burnin_update / train_only_bn / dont_update, loss_scale) */
+    const int iteration_num = (*net.seen) / (net.batch * net.subdivisions);
     int i;
-    int update_batch = net.batch*net.subdivisions;
+    int update_batch = net.batch*net.subdivisions * get_sequence_value(net);
     float rate = get_current_rate(net);
     for(i = 0; i < net.n; ++i){
         layer l = net.layers[i];
         if (l.train == 0) continue;
-        if(l.update){
+        l.t = get_current_batch(net);
+        if (iteration_num > (net.max_batches * 1 / 2)) l.deform = 0;
+        if (l.burnin_update && (l.burnin_update*net.burn_in > iteration_num)) continue;
+        if (l.train_only_bn) continue;
+        l.upd_loss_scale = net.loss_scale;
+        if(l.update && l.dont_update < iteration_num){
             l.update(l, update_batch, rate, net.momentum, net.decay);
         }
     }
@@ -404,26 +427,174 @@ float train_network(network net, data d)
     return train_network_waitkey(net, d, 0);
 }
 
+/* the minibatch input / truth buffers are kept (two per GPU, used alternately; DDP creates new rank
+   threads every iteration, so the buffers belong to the device, not the thread) instead of a fresh allocation per
+   call (faulting in a large new buffer every iteration is slow on the training thread), and are pinned in GPU
+   builds, so cuda_push_array is a direct DMA. A buffer is reused only after the GPU work of the
+   minibatch that used it (recorded event, two minibatches earlier) has finished. */
+typedef struct {
+    float *X, *y;
+    size_t nx, ny;
+    int pinned;
+#ifdef GPU
+    cudaEvent_t ev;
+    int ev_ok, ev_dev;
+#endif
+} dn_batch_buf;
+#define DN_BB_DEV 64
+static dn_batch_buf dn_bb[DN_BB_DEV][2];   /* [device][k]; index 0 without GPU */
+static int dn_bb_k[DN_BB_DEV];
+static int dn_bb_slot(void)
+{
+#ifdef GPU
+    int dev = 0;
+    if (gpu_index >= 0 && cudaGetDevice(&dev) == cudaSuccess && dev >= 0 && dev < DN_BB_DEV) return dev;
+    cudaGetLastError();
+#endif
+    return 0;
+}
+
+static void dn_bb_free(dn_batch_buf *b)
+{
+#ifdef GPU
+    if (b->pinned) { cudaFreeHost(b->X); cudaFreeHost(b->y); b->X = b->y = NULL; b->nx = b->ny = 0; b->pinned = 0; return; }
+#endif
+    free(b->X); free(b->y);
+    b->X = b->y = NULL; b->nx = b->ny = 0;
+}
+
+static dn_batch_buf *dn_batch_buffer(size_t nx, size_t ny)
+{
+    const int dv = dn_bb_slot();
+    dn_batch_buf *b = &dn_bb[dv][dn_bb_k[dv]];
+    dn_bb_k[dv] ^= 1;
+#ifdef GPU
+    if (b->ev_ok) CHECK_CUDA(cudaEventSynchronize(b->ev));
+#endif
+    if (nx > b->nx || ny > b->ny) {
+        dn_bb_free(b);
+#ifdef GPU
+        if (gpu_index >= 0 && cudaHostAlloc((void **)&b->X, nx * sizeof(float), cudaHostAllocDefault) == cudaSuccess) {
+            if (cudaHostAlloc((void **)&b->y, ny * sizeof(float), cudaHostAllocDefault) == cudaSuccess) b->pinned = 1;
+            else { cudaFreeHost(b->X); b->X = NULL; }
+        }
+        cudaGetLastError();
+#endif
+        if (!b->pinned) { b->X = (float *)xcalloc(nx, sizeof(float)); b->y = (float *)xcalloc(ny, sizeof(float)); }
+        b->nx = nx; b->ny = ny;
+    }
+    return b;
+}
+
+static void dn_batch_buffer_done(dn_batch_buf *b)
+{
+#ifdef GPU
+    if (gpu_index >= 0) {
+        int dev = 0;
+        cudaGetDevice(&dev);
+        if (b->ev_ok && b->ev_dev != dev) { cudaEventDestroy(b->ev); b->ev_ok = 0; }   /* (buffers are per device) */
+        if (!b->ev_ok) { CHECK_CUDA(cudaEventCreateWithFlags(&b->ev, cudaEventDisableTiming)); b->ev_ok = 1; b->ev_dev = dev; }
+        CHECK_CUDA(cudaEventRecord(b->ev, get_cuda_stream()));
+    }
+#else
+    (void)b;
+#endif
+}
+
+/* DARKNET_DUMP_TRAIN=<dir>:<N> - diagnostics: the first N training minibatches as the trainer feeds them
+   (<dir>/x.f32, <dir>/t.f32: the dn_harness --input / --truth layout), then the parameters after N optimizer calls
+   (<dir>/after.weights) and exit, to replay the run in dn_harness --train --steps N */
+static void dn_dump_train_batch(network *net, const float *X, const float *y, size_t nx, size_t ny)
+{
+    static int lim = -1;
+    static char dir[1024];
+    static int count = 0;
+    const char *e = getenv("DARKNET_DUMP_TRAIN");
+    if (!e) return;
+    if (lim < 0) { const char *c = strrchr(e, ':'); lim = c ? atoi(c + 1) : 10; snprintf(dir, sizeof(dir), "%.*s", c ? (int)(c - e) : (int)strlen(e), e); }
+    if (count >= lim) return;
+    if (getenv("DARKNET_DUMP_NOBATCH")) { ++count; return; }   /* only the parameters after N minibatches */
+    char fn[1100];
+    snprintf(fn, sizeof(fn), "%s/x.f32", dir);
+    FILE *f = fopen(fn, count ? "ab" : "wb"); if (f) { fwrite(X, sizeof(float), nx, f); fclose(f); }
+    snprintf(fn, sizeof(fn), "%s/t.f32", dir);
+    f = fopen(fn, count ? "ab" : "wb"); if (f) { fwrite(y, sizeof(float), ny, f); fclose(f); }
+    ++count;
+    (void)net;
+}
+static void dn_dump_train_after(network *net)
+{
+    static int done = 0;
+    const char *e = getenv("DARKNET_DUMP_TRAIN");
+    if (!e || done) return;
+    const char *c = strrchr(e, ':');
+    const int lim = c ? atoi(c + 1) : 10;
+    static int steps = 0;
+    if (++steps < lim) return;
+    char fn[1100];
+    snprintf(fn, sizeof(fn), "%.*s/after.weights", c ? (int)(c - e) : (int)strlen(e), e);
+    save_weights(*net, fn);
+    fprintf(stderr, "DARKNET_DUMP_TRAIN: %d minibatches dumped, parameters saved to %s\n", lim, fn);
+    done = 1;
+    exit(0);
+}
+
 float train_network_waitkey(network net, data d, int wait_key)
 {
     assert(d.X.rows % net.batch == 0);
     int batch = net.batch;
     int n = d.X.rows / batch;
-    float* X = (float*)xcalloc(batch * d.X.cols, sizeof(float));
-    float* y = (float*)xcalloc(batch * d.y.cols, sizeof(float));
+    float *X, *y;
+    dn_batch_buf *bb;
 
     int i;
     float sum = 0;
+    /* mixed precision - this iteration (forward, backward, update) uses the current dynamic scale */
+    if (net.mixed_precision && net.loss_scale_state) net.loss_scale = net.loss_scale_state[0];
+    if (net.v7opt.enable && net.v7state) {   /* official YOLOv7 optimiser - one optimiser call per iteration */
+        static int st = -1;   /* DARKNET_STEP_TIME=1: host wall time of the step parts */
+        if (st < 0) st = getenv("DARKNET_STEP_TIME") != NULL;
+        for (i = 0; i < n; ++i) {
+            const double t0 = st ? what_time_is_it_now() : 0;
+            if (net.mixed_precision && net.loss_scale_state) net.loss_scale = net.loss_scale_state[0];
+            v7opt_broadcast_buffers(&net);
+            bb = dn_batch_buffer((size_t)batch * d.X.cols, (size_t)batch * d.y.cols);
+            X = bb->X; y = bb->y;
+            get_next_batch(d, batch, i*batch, X, y);
+            const double t1 = st ? what_time_is_it_now() : 0;
+            net.current_subdivision = i;
+            dn_dump_train_batch(&net, X, y, batch * d.X.cols, batch * d.y.cols);   /* DARKNET_DUMP_TRAIN */
+            sum += train_network_datum(net, X, y);
+            dn_batch_buffer_done(bb);
+#ifdef GPU
+            if (st && gpu_index >= 0) cudaStreamSynchronize(get_cuda_stream());
+#endif
+            const double t2 = st ? what_time_is_it_now() : 0;
+            if (i == n - 1) v7opt_minibatch(&net);   /* the official minibatch = all subdivisions (gradients summed) */
+#ifdef GPU
+            if (st && gpu_index >= 0) cudaStreamSynchronize(get_cuda_stream());
+#endif
+            if (st) fprintf(stderr, "STEP-TIME ms: get_batch %.1f fwd+bwd %.1f optimizer %.1f\n", 1e3 * (t1 - t0), 1e3 * (t2 - t1), 1e3 * (what_time_is_it_now() - t2));
+            dn_dump_train_after(&net);
+            if (wait_key) wait_key_cv(5);
+        }
+        (*net.cur_iteration) += 1;
+        return (float)sum / (n*batch);
+    }
     for(i = 0; i < n; ++i){
+        bb = dn_batch_buffer((size_t)batch * d.X.cols, (size_t)batch * d.y.cols);
+        X = bb->X; y = bb->y;
         get_next_batch(d, batch, i*batch, X, y);
         net.current_subdivision = i;
         float err = train_network_datum(net, X, y);
+        dn_batch_buffer_done(bb);
         sum += err;
         if(wait_key) wait_key_cv(5);
     }
     (*net.cur_iteration) += 1;
 #ifdef GPU
-    update_network_gpu(net);
+    if (net.mixed_precision && net.loss_scale_state && net.gpu_index >= 0) update_network_gpu_mixed_precision(net);
+    else update_network_gpu(net);
 #else   // GPU
     update_network(net);
 #endif  // GPU
@@ -433,6 +604,7 @@ float train_network_waitkey(network net, data d, int wait_key)
     if (net.ema_alpha && (*net.cur_iteration) >= ema_start_point)
     {
         int ema_period = (net.max_batches - ema_start_point - 1000) * (1.0 - net.ema_alpha);
+        (void)ema_period;   /* -Wunused */
         int ema_apply_point = net.max_batches - 1000;
 
         if (!is_ema_initialized(net))
@@ -465,9 +637,6 @@ float train_network_waitkey(network net, data d, int wait_key)
         reject_similar_weights(net, sim_threshold);
     }
 
-
-    free(X);
-    free(y);
     return (float)sum/(n*batch);
 }
 
@@ -535,8 +704,11 @@ int recalculate_workspace_size(network *net)
     return 0;
 }
 
+int dn_net_generation = 0;   /* bumped whenever buffers / descriptors may move (CUDA graphs, infer_opt.h) */
+
 void set_batch_network(network *net, int b)
 {
+    ++dn_net_generation;
     net->batch = b;
     int i;
     for(i = 0; i < net->n; ++i){
@@ -557,6 +729,7 @@ void set_batch_network(network *net, int b)
 
 int resize_network(network *net, int w, int h)
 {
+    ++dn_net_generation;
 #ifdef GPU
     cuda_set_device(net->gpu_index);
     if(gpu_index >= 0){
@@ -583,8 +756,12 @@ int resize_network(network *net, int w, int h)
     size_t workspace_size = 0;
     //fprintf(stderr, "Resizing to %d x %d...\n", w, h);
     //fflush(stderr);
+    static int rt = -1;                       /* DARKNET_RESIZE_TIME=1 - time per layer type */
+    static double rt_acc[64];
+    if (rt < 0) rt = getenv("DARKNET_RESIZE_TIME") != NULL;
     for (i = 0; i < net->n; ++i){
         layer l = net->layers[i];
+        const double rt0 = rt ? what_time_is_it_now() : 0;
         //printf(" (resize %d: layer = %d) , ", i, l.type);
         if(l.type == CONVOLUTIONAL){
             resize_convolutional_layer(&l, w, h);
@@ -605,6 +782,24 @@ int resize_network(network *net, int w, int h)
             resize_region_layer(&l, w, h);
         }else if (l.type == YOLO) {
             resize_yolo_layer(&l, w, h);
+        }else if (l.type == XV_ATTENTION) {
+            resize_xv_attention_layer(&l, net);
+        }else if (l.type == XV_OP) {
+            resize_xv_op_layer(&l, net);
+        }else if (l.type == YOLO_AF) {
+            resize_yolo_af_layer(&l, w, h);
+        }else if (l.type == EMPTY && l.af_silence_input) {   /* [silence] as layer 0 copies the input */
+            l.w = l.out_w = w; l.h = l.out_h = h;
+            l.inputs = l.outputs = w * h * l.c;
+            l.output = (float *)xrealloc(l.output, (size_t)l.batch * l.outputs * sizeof(float));
+            l.delta = (float *)xrealloc(l.delta, (size_t)l.batch * l.outputs * sizeof(float));
+#ifdef GPU
+            if (gpu_index >= 0) {
+                cuda_free(l.output_gpu); cuda_free(l.delta_gpu);
+                l.output_gpu = cuda_make_array(NULL, (size_t)l.batch * l.outputs);
+                l.delta_gpu = cuda_make_array(NULL, (size_t)l.batch * l.outputs);
+            }
+#endif
         }else if (l.type == GAUSSIAN_YOLO) {
             resize_gaussian_yolo_layer(&l, w, h);
         }else if(l.type == ROUTE){
@@ -631,15 +826,27 @@ int resize_network(network *net, int w, int h)
             resize_reorg_layer(&l, w, h);
         } else if (l.type == REORG_OLD) {
             resize_reorg_old_layer(&l, w, h);
+        } else if (l.type == SPACE_TO_DEPTH) {
+            resize_space_to_depth_layer(&l, w, h);
         }else if(l.type == AVGPOOL){
             resize_avgpool_layer(&l, w, h);
         }else if(l.type == NORMALIZATION){
             resize_normalization_layer(&l, w, h);
         }else if(l.type == COST){
             resize_cost_layer(&l, inputs);
+        }else if (l.type == ACTIVE) {
+            resize_activation_layer(&l, w, h);
+        }else if (l.type == IMPLICIT) {   /* YOLOv7 ImplicitA/M - output is independent of the input size */
+            resize_implicit_layer(&l, w, h);
         }else{
             fprintf(stderr, "Resizing type %d \n", (int)l.type);
             error("Cannot resize this type of layer", DARKNET_LOC);
+        }
+        if (rt) {
+#ifdef GPU
+            if (gpu_index >= 0) cudaDeviceSynchronize();
+#endif
+            rt_acc[(int)l.type & 63] += what_time_is_it_now() - rt0;
         }
         if(l.workspace_size > workspace_size) workspace_size = l.workspace_size;
         inputs = l.outputs;
@@ -651,13 +858,14 @@ int resize_network(network *net, int w, int h)
         }
         //if(l.type == AVGPOOL) break;
     }
+    const double rt_tail = rt ? what_time_is_it_now() : 0;
 #ifdef GPU
     const int size = get_network_input_size(*net) * net->batch;
     if(gpu_index >= 0){
         printf(" try to allocate additional workspace_size = %1.2f MB \n", (float)workspace_size / 1000000);
         net->workspace = cuda_make_array(0, workspace_size/sizeof(float) + 1);
         net->input_state_gpu = cuda_make_array(0, size);
-        if (cudaSuccess == cudaHostAlloc(&net->input_pinned_cpu, size * sizeof(float), cudaHostRegisterMapped))
+        if (cudaSuccess == cudaHostAlloc((void **)&net->input_pinned_cpu, size * sizeof(float), cudaHostRegisterMapped))
             net->input_pinned_cpu_flag = 1;
         else {
             cudaGetLastError(); // reset CUDA-error
@@ -675,6 +883,13 @@ int resize_network(network *net, int w, int h)
     free(net->workspace);
     net->workspace = (float*)xcalloc(1, workspace_size);
 #endif
+    if (rt) {
+        int t;
+        rt_acc[63] += what_time_is_it_now() - rt_tail;
+        fprintf(stderr, "resize_network %dx%d batch %d: cumulative s per layer type:", net->w, net->h, net->batch);
+        for (t = 0; t < 64; ++t) if (rt_acc[t] > 0.001) fprintf(stderr, " %s=%.3f", t == 63 ? "workspace+input" : get_layer_string((LAYER_TYPE)t), rt_acc[t]);
+        fprintf(stderr, "\n");
+    }
     //fprintf(stderr, " Done!\n");
     return 0;
 }
@@ -800,6 +1015,10 @@ int num_detections(network *net, float thresh)
         if (l.type == YOLO) {
             s += yolo_num_detections(l, thresh);
         }
+        if (l.type == YOLO_AF) {
+            s += yolo_af_num_detections_batch(l, thresh, 0);
+        }
+        if (xv_op_is_detr(&l)) s += xv_detr_num_detections(l, thresh, 0);
         if (l.type == GAUSSIAN_YOLO) {
             s += gaussian_yolo_num_detections(l, thresh);
         }
@@ -819,6 +1038,10 @@ int num_detections_batch(network *net, float thresh, int batch)
         if (l.type == YOLO) {
             s += yolo_num_detections_batch(l, thresh, batch);
         }
+        if (l.type == YOLO_AF) {
+            s += yolo_af_num_detections_batch(l, thresh, batch);
+        }
+        if (xv_op_is_detr(&l)) s += xv_detr_num_detections(l, thresh, batch);
         if (l.type == DETECTION || l.type == REGION) {
             s += l.w*l.h*l.n;
         }
@@ -937,6 +1160,10 @@ void fill_network_boxes(network *net, int w, int h, float thresh, float hier, in
             int count = get_gaussian_yolo_detections(l, w, h, net->w, net->h, thresh, map, relative, dets, letter);
             dets += count;
         }
+        if (l.type == YOLO_AF) {
+            dets += get_yolo_af_detections_batch(l, w, h, net->w, net->h, thresh, map, relative, dets, letter, 0);
+        }
+        if (xv_op_is_detr(&l)) dets += xv_detr_get_detections(l, w, h, net->w, net->h, thresh, relative, dets, letter, 0);
         if (l.type == REGION) {
             custom_get_region_detections(l, w, h, net->w, net->h, thresh, map, hier, relative, dets, letter);
             //get_region_detections(l, w, h, net->w, net->h, thresh, map, hier, relative, dets);
@@ -955,6 +1182,10 @@ void fill_network_boxes_batch(network *net, int w, int h, float thresh, float hi
     int j;
     for (j = 0; j < net->n; ++j) {
         layer l = net->layers[j];
+        if (l.type == YOLO_AF) {
+            dets += get_yolo_af_detections_batch(l, w, h, net->w, net->h, thresh, map, relative, dets, letter, batch);
+        }
+        if (xv_op_is_detr(&l)) dets += xv_detr_get_detections(l, w, h, net->w, net->h, thresh, relative, dets, letter, batch);
         if (l.type == YOLO) {
             int count = get_yolo_detections_batch(l, w, h, net->w, net->h, thresh, map, relative, dets, letter, batch);
             dets += count;
@@ -1255,8 +1486,10 @@ void free_network(network net)
     free(net.cur_iteration);
     free(net.total_bbox);
     free(net.rewritten_bbox);
+    free(net.loss_scale_state);   /* mixed precision */
 
 #ifdef GPU
+    if (net.nonfinite_flag_gpu) cudaFree(net.nonfinite_flag_gpu);
     if (gpu_index >= 0) cuda_free(net.workspace);
     else free(net.workspace);
     free_pinned_memory();
@@ -1281,7 +1514,7 @@ void free_network(network net)
 #endif
 }
 
-static float relu(float src) {
+static inline float relu(float src) {
     if (src > 0) return src;
     return 0;
 }
@@ -1309,9 +1542,9 @@ void fuse_conv_batchnorm(network net)
                 int f;
                 for (f = 0; f < l->n; ++f)
                 {
-                    l->biases[f] = l->biases[f] - (double)l->scales[f] * l->rolling_mean[f] / (sqrt((double)l->rolling_variance[f] + .00001));
+                    l->biases[f] = l->biases[f] - (double)l->scales[f] * l->rolling_mean[f] / (sqrt((double)l->rolling_variance[f] + dn_bn_eps(l)));
 
-                    double precomputed = l->scales[f] / (sqrt((double)l->rolling_variance[f] + .00001));
+                    double precomputed = l->scales[f] / (sqrt((double)l->rolling_variance[f] + dn_bn_eps(l)));
 
                     const size_t filter_size = l->size*l->size*l->c / l->groups;
                     int i;
@@ -1444,6 +1677,17 @@ void copy_cudnn_descriptors(layer src, layer *dst)
 
     dst->srcTensorDesc16 = src.srcTensorDesc16;
     dst->dstTensorDesc16 = src.dstTensorDesc16;
+
+    /* the algorithms (and their workspace size) are chosen for these descriptors' batch size;
+       the training layer's choices (training batch) are not valid for the batch-1 mAP network
+       (cudnnConvolutionForward returns CUDNN_STATUS_BAD_PARAM, and the workspace may be too small). */
+    dst->fw_algo = src.fw_algo;
+    dst->fw_algo16 = src.fw_algo16;
+    dst->bd_algo = src.bd_algo;
+    dst->bd_algo16 = src.bd_algo16;
+    dst->bf_algo = src.bf_algo;
+    dst->bf_algo16 = src.bf_algo16;
+    dst->workspace_size = src.workspace_size;
 #endif // CUDNN
 }
 

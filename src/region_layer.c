@@ -1,3 +1,4 @@
+#include "dn_float.h"
 #include "region_layer.h"
 #include "activations.h"
 #include "blas.h"
@@ -59,8 +60,6 @@ region_layer make_region_layer(int batch, int w, int h, int n, int classes, int 
 void resize_region_layer(layer *l, int w, int h)
 {
 #ifdef GPU
-    int old_w = l->w;
-    int old_h = l->h;
 #endif
     l->w = w;
     l->h = h;
@@ -77,8 +76,8 @@ void resize_region_layer(layer *l, int w, int h)
         cuda_free(l->delta_gpu);
         cuda_free(l->output_gpu);
 
-        l->delta_gpu = cuda_make_array(l->delta, l->batch*l->outputs);
-        l->output_gpu = cuda_make_array(l->output, l->batch*l->outputs);
+        l->delta_gpu = cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
+        l->output_gpu = cuda_make_array(NULL, l->batch*l->outputs);   /* contents are recomputed - no host push */
     }
 #endif
 }
@@ -173,7 +172,7 @@ float logit(float x)
 
 float tisnan(float x)
 {
-    return (x != x);
+    return dn_isnan(x);   /* x != x is folded away by -ffast-math */
 }
 
 static int entry_index(layer l, int batch, int location, int entry)
@@ -189,9 +188,13 @@ void forward_region_layer(const region_layer l, network_state state)
     int i,j,b,t,n;
     int size = l.coords + l.classes + 1;
     memcpy(l.output, state.input, l.outputs*l.batch*sizeof(float));
-    #ifndef GPU
-    flatten(l.output, l.w*l.h, size*l.n, l.batch, 1);
-    #endif
+    /* decide at run time. When called from forward_region_layer_gpu() the GPU has
+       already flattened + softmaxed; a GPU build running on the CPU (-gpu -1) must do it here. */
+    int done_on_gpu = 0;
+#ifdef GPU
+    done_on_gpu = (gpu_index >= 0);
+#endif
+    if (!done_on_gpu) flatten(l.output, l.w*l.h, size*l.n, l.batch, 1);
     for (b = 0; b < l.batch; ++b){
         for(i = 0; i < l.h*l.w*l.n; ++i){
             int index = size*i + b*l.outputs;
@@ -200,8 +203,9 @@ void forward_region_layer(const region_layer l, network_state state)
     }
 
 
-#ifndef GPU
-    if (l.softmax_tree){
+    if (done_on_gpu) {
+        /* softmax already applied on the GPU */
+    } else if (l.softmax_tree){
         for (b = 0; b < l.batch; ++b){
             for(i = 0; i < l.h*l.w*l.n; ++i){
                 int index = size*i + b*l.outputs;
@@ -216,7 +220,6 @@ void forward_region_layer(const region_layer l, network_state state)
             }
         }
     }
-#endif
     if(!state.train) return;
     memset(l.delta, 0, l.outputs * l.batch * sizeof(float));
     float avg_iou = 0;
@@ -361,16 +364,21 @@ void forward_region_layer(const region_layer l, network_state state)
         }
     }
     //printf("\n");
-    #ifndef GPU
-    flatten(l.delta, l.w*l.h, size*l.n, l.batch, 0);
-    #endif
+    /* keep l.delta in the flattened layout on both devices (as the GPU path does);
+       backward_region_layer() un-flattens while accumulating into state.delta */
+
     *(l.cost) = pow(mag_array(l.delta, l.outputs * l.batch), 2);
     printf("Region Avg IOU: %f, Class: %f, Obj: %f, No Obj: %f, Avg Recall: %f,  count: %d\n", avg_iou/count, avg_cat/class_count, avg_obj/count, avg_anyobj/(l.w*l.h*l.n*l.batch), recall/count, count);
 }
 
 void backward_region_layer(const region_layer l, network_state state)
 {
-    axpy_cpu(l.batch*l.inputs, 1, l.delta, 1, state.delta, 1);
+    const int n = l.batch*l.inputs;
+    float *tmp = (float*)xcalloc(n, sizeof(float));
+    memcpy(tmp, l.delta, n * sizeof(float));
+    flatten(tmp, l.w*l.h, (l.coords + l.classes + 1)*l.n, l.batch, 0);
+    axpy_cpu(n, dn_loss_scale(&state.net), tmp, 1, state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
+    free(tmp);
 }
 
 void get_region_boxes(layer l, int w, int h, float thresh, float **probs, box *boxes, int only_objectness, int *map)
@@ -476,6 +484,7 @@ void forward_region_layer_gpu(const region_layer l, network_state state)
 void backward_region_layer_gpu(region_layer l, network_state state)
 {
     flatten_ongpu(l.delta_gpu, l.h*l.w, l.n*(l.coords + l.classes + 1), l.batch, 0, state.delta);
+    if (dn_loss_scale(&state.net) != 1) scal_ongpu(l.batch*l.inputs, dn_loss_scale(&state.net), state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
 }
 #endif
 

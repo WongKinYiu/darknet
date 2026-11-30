@@ -10,6 +10,18 @@ int gpu_index = 0;
 #ifdef GPU
 
 #include "dark_cuda.h"
+
+/* FP32 convolutions use CUDNN_TENSOR_OP_MATH (TF32 on Ampere+) by default;
+   DARKNET_TF32=0 forces exact FP32 (CUDNN_FMA_MATH, slower), e.g. for bit-level verification. */
+int dn_allow_tf32(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("DARKNET_TF32");
+        v = (e && e[0] == '0') ? 0 : 1;
+    }
+    return v;
+}
 #include "utils.h"
 #include "blas.h"
 #include "assert.h"
@@ -215,7 +227,7 @@ void cudnn_check_error_extended(cudnnStatus_t status, const char * const filenam
 #endif
     if (cuda_debug_sync) {
         cudaError_t status = cudaDeviceSynchronize();
-        if (status != CUDNN_STATUS_SUCCESS)
+        if (status != cudaSuccess)
             printf("\n cudaError_t status = cudaDeviceSynchronize() Error in: file: %s function: %s() line: %d\n", filename, function, line);
     }
     cudnn_check_error(status, filename, function, line);
@@ -249,7 +261,7 @@ void cublas_check_error_extended(cublasStatus_t status, const char * const filen
 #endif
     if (cuda_debug_sync) {
         cudaError_t status = cudaDeviceSynchronize();
-      if (status != CUDA_SUCCESS)
+      if (status != cudaSuccess)
           printf("\n cudaError_t status = cudaDeviceSynchronize() Error in: file: %s function: %s() line: %d\n", filename, function, line);
     }
     cublas_check_error(status);
@@ -270,9 +282,6 @@ cublasHandle_t blas_handle()
     return blasHandle[i];
 }
 
-
-static int switchBlasInit[16] = { 0 };
-static cublasHandle_t switchBlasHandle[16];
 
 static cudaStream_t switchStreamsArray[16];
 static int switchStreamInit[16] = { 0 };
@@ -483,6 +492,15 @@ float *cuda_make_array(float *x, size_t n)
         status = cudaMemcpyAsync(x_gpu, x, size, cudaMemcpyDefault, get_cuda_stream());
         CHECK_CUDA(status);
     }
+    else {
+        /* cudaMalloc() memory is uninitialised; callers (e.g. rolling_mean_gpu in
+           inference-only allocation, kernels that accumulate with +=) expect zeros. */
+        status = cudaMemsetAsync(x_gpu, 0, size, get_cuda_stream());
+        CHECK_CUDA(status);
+        /* must complete before the caller touches the buffer from ANY stream (some callers use the
+           legacy-stream cudaMemcpy, which does not synchronise with darknet's non-blocking stream) */
+        CHECK_CUDA(cudaStreamSynchronize(get_cuda_stream()));
+    }
     if(!x_gpu) error("Cuda malloc failed", DARKNET_LOC);
     return x_gpu;
 }
@@ -632,3 +650,42 @@ void show_cuda_cudnn_info()
 #include "darknet.h"
 void cuda_set_device(int n) {}
 #endif // GPU
+
+
+#ifdef GPU
+/* DARKNET_PROF=1 - accumulate GPU time of named stages (cudaEvent pairs); printed by dn_prof_report() */
+#define DN_PROF_MAX 64
+static struct { const char *name; double ms; long long n; } dn_prof_tab[DN_PROF_MAX];
+static int dn_prof_on = -1;
+static cudaEvent_t dn_prof_ev[2];
+int dn_prof_enabled(void)
+{
+    if (dn_prof_on < 0) {
+        dn_prof_on = getenv("DARKNET_PROF") != NULL;
+        if (dn_prof_on) { cudaEventCreate(&dn_prof_ev[0]); cudaEventCreate(&dn_prof_ev[1]); }
+    }
+    return dn_prof_on;
+}
+void dn_prof_begin(void) { if (dn_prof_enabled()) cudaEventRecord(dn_prof_ev[0], get_cuda_stream()); }
+void dn_prof_end(const char *name)
+{
+    if (!dn_prof_enabled()) return;
+    float ms = 0;
+    int i;
+    cudaEventRecord(dn_prof_ev[1], get_cuda_stream());
+    cudaEventSynchronize(dn_prof_ev[1]);
+    cudaEventElapsedTime(&ms, dn_prof_ev[0], dn_prof_ev[1]);
+    for (i = 0; i < DN_PROF_MAX && dn_prof_tab[i].name && strcmp(dn_prof_tab[i].name, name); ++i);
+    if (i == DN_PROF_MAX) return;
+    dn_prof_tab[i].name = name; dn_prof_tab[i].ms += ms; dn_prof_tab[i].n++;
+}
+void dn_prof_report(int iterations)
+{
+    int i;
+    if (!dn_prof_enabled() || iterations <= 0) return;
+    fprintf(stderr, "DARKNET_PROF per iteration (%d iterations):\n", iterations);
+    for (i = 0; i < DN_PROF_MAX && dn_prof_tab[i].name; ++i)
+        fprintf(stderr, "  %-28s %8.2f ms  (%lld calls)\n", dn_prof_tab[i].name, dn_prof_tab[i].ms / iterations, dn_prof_tab[i].n / iterations);
+    memset(dn_prof_tab, 0, sizeof(dn_prof_tab));
+}
+#endif

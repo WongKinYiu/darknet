@@ -4,6 +4,7 @@
 #include "blas.h"
 #include <stdio.h>
 #include <assert.h>
+#include <string.h>
 
 layer make_implicit_layer(int batch, int index, float mean_init, float std_init, int filters, int atoms)
 {
@@ -53,6 +54,20 @@ layer make_implicit_layer(int batch, int index, float mean_init, float std_init,
 
 void resize_implicit_layer(layer *l, int w, int h)
 {
+    /* the output does not depend on w/h, but it is batch x nweights and the batch may have
+       changed (set_batch_network + resize_network, e.g. `valid -rect` batch inference), so it is reallocated. */
+    (void)w; (void)h;
+    const size_t n = (size_t)l->outputs * l->batch;
+    l->output = (float*)xrealloc(l->output, n * sizeof(float));
+    l->delta = (float*)xrealloc(l->delta, n * sizeof(float));
+    memset(l->output, 0, n * sizeof(float));
+    memset(l->delta, 0, n * sizeof(float));
+#ifdef GPU
+    cuda_free(l->output_gpu);
+    cuda_free(l->delta_gpu);
+    l->output_gpu = cuda_make_array(NULL, n);
+    l->delta_gpu = cuda_make_array(NULL, n);
+#endif
 }
 
 void forward_implicit_layer(const layer l, network_state state)
@@ -74,15 +89,20 @@ void backward_implicit_layer(const layer l, network_state state)
 
 void update_implicit_layer(layer l, int batch, float learning_rate_init, float momentum, float decay)
 {
-    float learning_rate = learning_rate_init*l.learning_rate_scale;
-    //float momentum = a.momentum;
-    //float decay = a.decay;
-    //int batch = a.batch;
-
-    axpy_cpu(l.nweights, -decay*batch, l.weights, 1, l.weight_updates, 1);
-    axpy_cpu(l.nweights, learning_rate / batch, l.weight_updates, 1, l.weights, 1);
-    scal_cpu(l.nweights, momentum, l.weight_updates, 1);
-
+    /* same as update_implicit_layer_gpu */
+    const float loss_scale = (l.upd_loss_scale > 0) ? l.upd_loss_scale : 1.f;
+    const float learning_rate = learning_rate_init*l.learning_rate_scale / loss_scale;
+    reset_nan_and_inf_cpu(l.weight_updates, l.nweights);
+    fix_nan_and_inf_cpu(l.weights, l.nweights);
+    if (l.adam) {
+        adam_update_cpu(l.weights, l.weight_updates, l.m, l.v, l.B1, l.B2, l.eps, decay, learning_rate, l.nweights, batch, l.t);
+    }
+    else {
+        axpy_cpu(l.nweights, -decay*batch*loss_scale, l.weights, 1, l.weight_updates, 1);
+        axpy_cpu(l.nweights, learning_rate / batch, l.weight_updates, 1, l.weights, 1);
+        scal_cpu(l.nweights, momentum, l.weight_updates, 1);
+    }
+    if (l.clip) constrain_cpu(l.nweights, l.clip, l.weights);
 }
 
 

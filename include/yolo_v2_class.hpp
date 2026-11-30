@@ -51,9 +51,7 @@ struct bbox_t_container {
 #include <cmath>
 
 #ifdef OPENCV
-#include <opencv2/opencv.hpp>            // C++
-#include <opencv2/highgui/highgui_c.h>   // C
-#include <opencv2/imgproc/imgproc_c.h>   // C
+#include <opencv2/opencv.hpp>            // C++ API only (OpenCV 4.x and 5.x; the C headers were removed in 5.0)
 #endif
 
 extern "C" LIB_API int init(const char *configurationFilename, const char *weightsFilename, int gpu, int batch_size);
@@ -321,11 +319,11 @@ public:
             }
             else if (src_mat.channels() == 3) {
                 src_mat_gpu.upload(src_mat, stream);
-                cv::cuda::cvtColor(src_mat_gpu, src_grey_gpu, CV_BGR2GRAY, 1, stream);
+                cv::cuda::cvtColor(src_mat_gpu, src_grey_gpu, cv::COLOR_BGR2GRAY, 1, stream);
             }
             else if (src_mat.channels() == 4) {
                 src_mat_gpu.upload(src_mat, stream);
-                cv::cuda::cvtColor(src_mat_gpu, src_grey_gpu, CV_BGRA2GRAY, 1, stream);
+                cv::cuda::cvtColor(src_mat_gpu, src_grey_gpu, cv::COLOR_BGRA2GRAY, 1, stream);
             }
             else {
                 std::cerr << " Warning: src_mat.channels() is not: 1, 3 or 4. It is = " << src_mat.channels() << " \n";
@@ -358,7 +356,7 @@ public:
 
         //dst_grey_gpu.upload(dst_mat, stream);    // use BGR
         dst_mat_gpu.upload(dst_mat, stream);
-        cv::cuda::cvtColor(dst_mat_gpu, dst_grey_gpu, CV_BGR2GRAY, 1, stream);
+        cv::cuda::cvtColor(dst_mat_gpu, dst_grey_gpu, cv::COLOR_BGR2GRAY, 1, stream);
 
         if (src_grey_gpu.rows != dst_grey_gpu.rows || src_grey_gpu.cols != dst_grey_gpu.cols) {
             stream.waitForCompletion();
@@ -474,10 +472,10 @@ public:
             src_grey = new_src_mat.clone();
         }
         else if (new_src_mat.channels() == 3) {
-            cv::cvtColor(new_src_mat, src_grey, CV_BGR2GRAY, 1);
+            cv::cvtColor(new_src_mat, src_grey, cv::COLOR_BGR2GRAY, 1);
         }
         else if (new_src_mat.channels() == 4) {
-            cv::cvtColor(new_src_mat, src_grey, CV_BGRA2GRAY, 1);
+            cv::cvtColor(new_src_mat, src_grey, cv::COLOR_BGRA2GRAY, 1);
         }
         else {
             std::cerr << " Warning: new_src_mat.channels() is not: 1, 3 or 4. It is = " << new_src_mat.channels() << " \n";
@@ -494,7 +492,7 @@ public:
             return cur_bbox_vec;
         }
 
-        cv::cvtColor(new_dst_mat, dst_grey, CV_BGR2GRAY, 1);
+        cv::cvtColor(new_dst_mat, dst_grey, cv::COLOR_BGR2GRAY, 1);
 
         if (src_grey.rows != dst_grey.rows || src_grey.cols != dst_grey.cols) {
             src_grey = dst_grey.clone();
@@ -876,8 +874,8 @@ public:
             float time_wait = 0.5;    // 0.5 second
             if (track_id_state_id_time[state_id].track_id > -1)
             {
-                if ((result_vec_pred[state_id].x > img_size.width) ||
-                    (result_vec_pred[state_id].y > img_size.height))
+                if ((result_vec_pred[state_id].x > (unsigned int)img_size.width) ||
+                    (result_vec_pred[state_id].y > (unsigned int)img_size.height))
                 {
                     track_id_state_id_time[state_id].track_id = -1;
                 }
@@ -897,7 +895,7 @@ public:
 
         float min_dist = std::numeric_limits<float>::max();
 
-        for (size_t i = 0; i < max_objects; ++i)
+        for (size_t i = 0; i < (size_t)max_objects; ++i)
         {
             if (track_id_state_id_time[i].track_id > -1 && result_vec_pred[i].obj_id == find_box.obj_id && busy_vec[i] == false)
             {
@@ -987,7 +985,7 @@ public:
         clear_old_states();
         std::vector<bbox_t> result_vec;
 
-        for (size_t i = 0; i < max_objects; ++i)
+        for (size_t i = 0; i < (size_t)max_objects; ++i)
         {
             tst_t tst = track_id_state_id_time[i];
             if (tst.track_id > -1) {
@@ -1022,7 +1020,7 @@ public:
         calc_dt();
         clear_old_states();
 
-        for (size_t i = 0; i < max_objects; ++i)
+        for (size_t i = 0; i < (size_t)max_objects; ++i)
             track_id_state_id_time[i].detection_count--;
 
         std::vector<tst_t> tst_vec = find_state_ids(result_vec);

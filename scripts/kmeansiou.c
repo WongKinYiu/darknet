@@ -77,7 +77,7 @@ void kmeans_maximization(matrix data, int *assignments, matrix centers)
 
 double WCSS(matrix data, int *assignments, matrix centers)
 {
-    int i, j;
+    int i;
     double sum = 0;
 
     for(i = 0; i < data.rows; ++i){
@@ -152,6 +152,7 @@ int main(int argc, char *argv[])
     matrix data = csv_to_matrix(argv[1], 0);
     int k = find_int_arg(argc, argv, "-k", 2);
     int header = find_arg(argc, argv, "-h");
+    (void)header;   /* parsed but unused */
     int count = find_arg(argc, argv, "-c");
 
     if(strcmp(argv[2], "assignments")==0){
@@ -205,7 +206,6 @@ int *sample(int n)
 
 double dist(double *x, double *y, int n)
 {
-    int i;
     double mw = (x[0] < y[0]) ? x[0] : y[0];
     double mh = (x[1] < y[1]) ? x[1] : y[1];
     double inter = mw*mh;

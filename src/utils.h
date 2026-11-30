@@ -18,6 +18,7 @@ extern "C" {
 #define DARKNET_LOC __FILE__, __func__, __LINE__
 
 LIB_API void free_ptrs(void **ptrs, int n);
+void dn_bad_label(const char *fmt, ...);
 LIB_API void top_k(float *a, int n, int k, int *index);
 
 /* The "location" is the file, function, and line as defined by the DARKNET_LOC macro.

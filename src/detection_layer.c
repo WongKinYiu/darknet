@@ -218,7 +218,7 @@ void forward_detection_layer(const detection_layer l, network_state state)
 
 void backward_detection_layer(const detection_layer l, network_state state)
 {
-    axpy_cpu(l.batch*l.inputs, 1, l.delta, 1, state.delta, 1);
+    axpy_cpu(l.batch*l.inputs, dn_loss_scale(&state.net), l.delta, 1, state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
 }
 
 void get_detection_boxes(layer l, int w, int h, float thresh, float **probs, box *boxes, int only_objectness)
@@ -280,7 +280,7 @@ void forward_detection_layer_gpu(const detection_layer l, network_state state)
 
 void backward_detection_layer_gpu(detection_layer l, network_state state)
 {
-    axpy_ongpu(l.batch*l.inputs, 1, l.delta_gpu, 1, state.delta, 1);
+    axpy_ongpu(l.batch*l.inputs, dn_loss_scale(&state.net), l.delta_gpu, 1, state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
     //copy_ongpu(l.batch*l.inputs, l.delta_gpu, 1, state.delta, 1);
 }
 #endif

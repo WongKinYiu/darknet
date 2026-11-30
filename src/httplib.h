@@ -2793,7 +2793,7 @@ inline bool Server::listen_internal() {
         break;
       }
 
-      task_queue->enqueue([=]() { process_and_close_socket(sock); });
+      task_queue->enqueue([=, this]() { process_and_close_socket(sock); });
     }
 
     task_queue->shutdown();
@@ -2974,7 +2974,7 @@ inline bool Client::is_valid() const { return true; }
 
 inline socket_t Client::create_client_socket() const {
   return detail::create_socket(
-      host_.c_str(), port_, [=](socket_t sock, struct addrinfo &ai) -> bool {
+      host_.c_str(), port_, [=, this](socket_t sock, struct addrinfo &ai) -> bool {
         detail::set_nonblocking(sock, true);
 
         auto ret = connect(sock, ai.ai_addr, static_cast<int>(ai.ai_addrlen));

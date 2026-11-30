@@ -86,6 +86,13 @@ void print_letters(float *pred, int n);
 data load_data_captcha(char **paths, int n, int m, int k, int w, int h);
 data load_data_captcha_encode(char **paths, int n, int m, int w, int h);
 data load_data_old(char **paths, int n, int m, char **labels, int k, int w, int h);
+/* official YOLOv7 training pipeline (src/yolov7_data.cpp) */
+data load_data_yolov7(int n, char **paths, int m, int w, int h, int boxes, int truth_size, int classes, const v7aug_params *hp);
+void v7aug_prof_report(void);
+/* dynamic work distribution - every loader thread takes the next sample of one shared batch */
+void *v7_shared_batch_new(int n, int w, int h, int boxes, int truth_size);
+void load_data_yolov7_shared(void *shared, char **paths, int m, int w, int h, int boxes, int truth_size, int classes, const v7aug_params *hp);
+data v7_shared_batch_take(void *shared);   /* V7AUG_PROF=1 stage times of load_data_yolov7 */
 data load_data_detection(int n, char **paths, int m, int w, int h, int c, int boxes, int truth_size, int classes, int use_flip, int gaussian_noise, int use_blur, int use_mixup,
     float jitter, float resize, float hue, float saturation, float exposure, int mini_batch, int track, int augment_speed, int letter_box, int mosaic_bound, int contrastive, int contrastive_jit_flip, int contrastive_color, int show_imgs);
 data load_data_tag(char **paths, int n, int m, int k, int use_flip, int min, int max, int w, int h, float angle, float aspect, float hue, float saturation, float exposure);

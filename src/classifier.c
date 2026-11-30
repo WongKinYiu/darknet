@@ -1,3 +1,4 @@
+#include "dn_float.h"
 #include "network.h"
 #include "utils.h"
 #include "parser.h"
@@ -33,6 +34,7 @@ void train_classifier(char *datacfg, char *cfgfile, char *weightfile, int *gpus,
 
     float avg_loss = -1;
     float avg_contrastive_acc = 0;
+    (void)avg_contrastive_acc;   /* used only in some build configurations */
     char *base = basecfg(cfgfile);
     printf("%s\n", base);
     printf("%d\n", ngpus);
@@ -143,7 +145,6 @@ void train_classifier(char *datacfg, char *cfgfile, char *weightfile, int *gpus,
     int iter_topk = get_current_batch(net);
     float topk = 0;
 
-    int count = 0;
     double start, time_remaining, avg_time = -1, alpha_time = 0.01;
     start = what_time_is_it_now();
 
@@ -167,7 +168,7 @@ void train_classifier(char *datacfg, char *cfgfile, char *weightfile, int *gpus,
 #else
         loss = train_network(net, train);
 #endif
-        if(avg_loss == -1 || isnan(avg_loss) || isinf(avg_loss)) avg_loss = loss;
+        if(avg_loss == -1 || dn_isnan(avg_loss) || dn_isinf(avg_loss)) avg_loss = loss;
         avg_loss = avg_loss*.9 + loss*.1;
 
         i = get_current_batch(net);
@@ -188,6 +189,7 @@ void train_classifier(char *datacfg, char *cfgfile, char *weightfile, int *gpus,
         }
 
         int draw_precision = 0;
+        (void)draw_precision;   /* -Wunused */
         if (calc_topk && (i >= calc_topk_for_each || i == net.max_batches)) {
             iter_topk = i;
             if (net.contrastive && l.type != SOFTMAX && l.type != COST) {
@@ -763,7 +765,7 @@ void try_classifier(char *datacfg, char *cfgfile, char *weightfile, char *filena
     char *input = buff;
     while(1){
         if(filename){
-            strncpy(input, filename, 256);
+            snprintf(input, 256, "%s", filename);   /* NUL-terminated even for long names (unlike strncpy) */
         }else{
             printf("Enter Image Path: ");
             fflush(stdout);
@@ -852,14 +854,13 @@ void predict_classifier(char *datacfg, char *cfgfile, char *weightfile, char *fi
 
     int i = 0;
     char **names = get_labels(name_list);
-    clock_t time;
     int* indexes = (int*)xcalloc(top, sizeof(int));
     char buff[256];
     char *input = buff;
     //int size = net.w;
     while(1){
         if(filename){
-            strncpy(input, filename, 256);
+            snprintf(input, 256, "%s", filename);   /* NUL-terminated even for long names (unlike strncpy) */
         }else{
             printf("Enter Image Path: ");
             fflush(stdout);
@@ -1280,7 +1281,7 @@ void demo_classifier(char *datacfg, char *cfgfile, char *weightfile, int cam_ind
     int frame_counter = 0;
 
     while(1){
-        struct timeval tval_before, tval_after, tval_result;
+        struct timeval tval_before;
         gettimeofday(&tval_before, NULL);
 
         //image in = get_image_from_stream(cap);

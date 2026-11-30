@@ -66,8 +66,8 @@ void resize_cost_layer(cost_layer *l, int inputs)
 #ifdef GPU
     cuda_free(l->delta_gpu);
     cuda_free(l->output_gpu);
-    l->delta_gpu = cuda_make_array(l->delta, inputs*l->batch);
-    l->output_gpu = cuda_make_array(l->output, inputs*l->batch);
+    l->delta_gpu = cuda_make_array(NULL, inputs*l->batch);   /* contents are recomputed - no host push */
+    l->output_gpu = cuda_make_array(NULL, inputs*l->batch);   /* contents are recomputed - no host push */
 #endif
 }
 
@@ -90,7 +90,7 @@ void forward_cost_layer(cost_layer l, network_state state)
 
 void backward_cost_layer(const cost_layer l, network_state state)
 {
-    axpy_cpu(l.batch*l.inputs, l.scale, l.delta, 1, state.delta, 1);
+    axpy_cpu(l.batch*l.inputs, l.scale * dn_loss_scale(&state.net), l.delta, 1, state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
 }
 
 #ifdef GPU
@@ -143,6 +143,6 @@ void forward_cost_layer_gpu(cost_layer l, network_state state)
 
 void backward_cost_layer_gpu(const cost_layer l, network_state state)
 {
-    axpy_ongpu(l.batch*l.inputs, l.scale, l.delta_gpu, 1, state.delta, 1);
+    axpy_ongpu(l.batch*l.inputs, l.scale * dn_loss_scale(&state.net), l.delta_gpu, 1, state.delta, 1);   /* loss layers must scale the delta by loss_scale (the updates divide by it) */
 }
 #endif

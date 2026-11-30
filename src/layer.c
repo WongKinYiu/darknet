@@ -1,4 +1,5 @@
 #include "layer.h"
+#include "conv_wgen.h"
 #include "dark_cuda.h"
 #include <stdlib.h>
 
@@ -18,6 +19,17 @@ void free_layer(layer l)
 void free_layer_custom(layer l, int keep_cudnn_desc)
 {
     if (l.share_layer != NULL) return;    // don't free shared layers
+    if (l.type == EMPTY && !l.af_silence_input) return;     // [empty]/[silence] only alias the previous layer's buffers
+    if (l.input_antialiasing) free(l.input_antialiasing), l.input_antialiasing = NULL;
+    if (l.weight_deform) free(l.weight_deform), l.weight_deform = NULL;
+    if (l.wgen_nt) conv_wgen_free(&l);
+#ifdef GPU
+    if (l.out16_gpu) cuda_free(l.out16_gpu);                                             /* DARKNET_FP16_SHARE */
+#endif
+    if (l.last_prev_state_cpu) free(l.last_prev_state_cpu);                              /* conv_lstm CPU */
+    if (l.last_prev_cell_cpu) free(l.last_prev_cell_cpu);
+    if (l.bottelneck_hi_cpu) free(l.bottelneck_hi_cpu);
+    if (l.bottelneck_delta_cpu) free(l.bottelneck_delta_cpu);
     if (l.antialiasing) {
         free_sublayer(l.input_layer);
     }
@@ -205,7 +217,7 @@ void free_layer_custom(layer l, int keep_cudnn_desc)
         if (l.output_avg_gpu)          cuda_free(l.output_avg_gpu), l.output_avg_gpu = NULL;
         if (l.activation_input_gpu)    cuda_free(l.activation_input_gpu), l.activation_input_gpu = NULL;
     }
-    if (l.delta_gpu && (l.optimized_memory < 1 || l.keep_delta_gpu && l.optimized_memory < 3)) cuda_free(l.delta_gpu), l.delta_gpu = NULL;
+    if (l.delta_gpu && (l.optimized_memory < 1 || (l.keep_delta_gpu && l.optimized_memory < 3))) cuda_free(l.delta_gpu), l.delta_gpu = NULL;
     if (l.cos_sim_gpu)             cuda_free(l.cos_sim_gpu);
     if (l.rand_gpu)                cuda_free(l.rand_gpu);
     if (l.squared_gpu)             cuda_free(l.squared_gpu);

@@ -12,17 +12,18 @@
 
 static void increment_layer(layer *l, int steps)
 {
+    /* skip NULL buffers (pointer arithmetic on NULL is undefined behaviour; UBSan) */
     int num = l->outputs*l->batch*steps;
-    l->output += num;
-    l->delta += num;
-    l->x += num;
-    l->x_norm += num;
+    if (l->output) l->output += num;
+    if (l->delta) l->delta += num;
+    if (l->x) l->x += num;
+    if (l->x_norm) l->x_norm += num;
 
 #ifdef GPU
-    l->output_gpu += num;
-    l->delta_gpu += num;
-    l->x_gpu += num;
-    l->x_norm_gpu += num;
+    if (l->output_gpu) l->output_gpu += num;
+    if (l->delta_gpu) l->delta_gpu += num;
+    if (l->x_gpu) l->x_gpu += num;
+    if (l->x_norm_gpu) l->x_norm_gpu += num;
 #endif
 }
 
@@ -89,6 +90,7 @@ void update_rnn_layer(layer l, int batch, float learning_rate, float momentum, f
 void forward_rnn_layer(layer l, network_state state)
 {
     network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -132,6 +134,7 @@ void forward_rnn_layer(layer l, network_state state)
 void backward_rnn_layer(layer l, network_state state)
 {
     network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -144,10 +147,10 @@ void backward_rnn_layer(layer l, network_state state)
     increment_layer(&output_layer, l.steps-1);
 
     l.state += l.hidden*l.batch*l.steps;
+    /* same sequence as backward_rnn_layer_gpu (GPU is the reference): use the states
+       stored by the forward pass and give input_layer the delta *before* self_layer's
+       backward modifies it in place. */
     for (i = l.steps-1; i >= 0; --i) {
-        copy_cpu(l.hidden * l.batch, input_layer.output, 1, l.state, 1);
-        axpy_cpu(l.hidden * l.batch, 1, self_layer.output, 1, l.state, 1);
-
         s.input = l.state;
         s.delta = self_layer.delta;
         backward_connected_layer(output_layer, s);
@@ -162,12 +165,13 @@ void backward_rnn_layer(layer l, network_state state)
            }
          */
 
+        copy_cpu(l.hidden*l.batch, self_layer.delta, 1, input_layer.delta, 1);    // the same delta for Input and Self layers
+
         s.input = l.state;
         s.delta = self_layer.delta - l.hidden*l.batch;
         if (i == 0) s.delta = 0;
         backward_connected_layer(self_layer, s);
 
-        copy_cpu(l.hidden*l.batch, self_layer.delta, 1, input_layer.delta, 1);
         if (i > 0 && l.shortcut) axpy_cpu(l.hidden*l.batch, 1, self_layer.delta, 1, self_layer.delta - l.hidden*l.batch, 1);
         s.input = state.input + i*l.inputs*l.batch;
         if(state.delta) s.delta = state.delta + i*l.inputs*l.batch;
@@ -206,6 +210,7 @@ void update_rnn_layer_gpu(layer l, int batch, float learning_rate, float momentu
 void forward_rnn_layer_gpu(layer l, network_state state)
 {
     network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -249,6 +254,7 @@ void forward_rnn_layer_gpu(layer l, network_state state)
 void backward_rnn_layer_gpu(layer l, network_state state)
 {
     network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;

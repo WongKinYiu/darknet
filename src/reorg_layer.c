@@ -71,15 +71,15 @@ void resize_reorg_layer(layer *l, int w, int h)
 #ifdef GPU
     cuda_free(l->output_gpu);
     cuda_free(l->delta_gpu);
-    l->output_gpu  = cuda_make_array(l->output, output_size);
-    l->delta_gpu   = cuda_make_array(l->delta,  output_size);
+    l->output_gpu  = cuda_make_array(NULL, output_size);   /* contents are recomputed - no host push */
+    l->delta_gpu   = cuda_make_array(NULL,  output_size);   /* contents are recomputed - no host push */
 #endif
 }
 
 void forward_reorg_layer(const layer l, network_state state)
 {
     if (l.reverse) {
-        reorg_cpu(state.input, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 1, l.output);
+        reorg_cpu(state.input, l.w, l.h, l.c, l.batch, l.stride, 1, l.output);   /* reverse = exact inverse; geometry of the (small, deep) input */
     }
     else {
         reorg_cpu(state.input, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 0, l.output);
@@ -89,7 +89,7 @@ void forward_reorg_layer(const layer l, network_state state)
 void backward_reorg_layer(const layer l, network_state state)
 {
     if (l.reverse) {
-        reorg_cpu(l.delta, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 0, state.delta);
+        reorg_cpu(l.delta, l.w, l.h, l.c, l.batch, l.stride, 0, state.delta);
     }
     else {
         reorg_cpu(l.delta, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 1, state.delta);
@@ -100,7 +100,7 @@ void backward_reorg_layer(const layer l, network_state state)
 void forward_reorg_layer_gpu(layer l, network_state state)
 {
     if (l.reverse) {
-        reorg_ongpu(state.input, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 1, l.output_gpu);
+        reorg_ongpu(state.input, l.w, l.h, l.c, l.batch, l.stride, 1, l.output_gpu);
     }
     else {
         reorg_ongpu(state.input, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 0, l.output_gpu);
@@ -110,7 +110,7 @@ void forward_reorg_layer_gpu(layer l, network_state state)
 void backward_reorg_layer_gpu(layer l, network_state state)
 {
     if (l.reverse) {
-        reorg_ongpu(l.delta_gpu, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 0, state.delta);
+        reorg_ongpu(l.delta_gpu, l.w, l.h, l.c, l.batch, l.stride, 0, state.delta);
     }
     else {
         reorg_ongpu(l.delta_gpu, l.out_w, l.out_h, l.out_c, l.batch, l.stride, 1, state.delta);

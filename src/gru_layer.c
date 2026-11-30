@@ -12,17 +12,18 @@
 
 static void increment_layer(layer *l, int steps)
 {
+    /* skip NULL buffers (pointer arithmetic on NULL is undefined behaviour; UBSan) */
     int num = l->outputs*l->batch*steps;
-    l->output += num;
-    l->delta += num;
-    l->x += num;
-    l->x_norm += num;
+    if (l->output) l->output += num;
+    if (l->delta) l->delta += num;
+    if (l->x) l->x += num;
+    if (l->x_norm) l->x_norm += num;
 
 #ifdef GPU
-    l->output_gpu += num;
-    l->delta_gpu += num;
-    l->x_gpu += num;
-    l->x_norm_gpu += num;
+    if (l->output_gpu) l->output_gpu += num;
+    if (l->delta_gpu) l->delta_gpu += num;
+    if (l->x_gpu) l->x_gpu += num;
+    if (l->x_norm_gpu) l->x_norm_gpu += num;
 #endif
 }
 
@@ -70,6 +71,14 @@ layer make_gru_layer(int batch, int inputs, int outputs, int steps, int batch_no
     *(l.state_h_layer) = make_connected_layer(batch, steps, outputs, outputs, LINEAR, batch_normalize);
     l.state_h_layer->batch = batch;
 
+    /* propagate the sub-layers' cuDNN workspace requirement (as rnn/lstm do).
+       Without it the network workspace could be smaller than what cuDNN uses -> out-of-bounds
+       writes inside cudnnConvolutionForward. */
+    {
+        layer *sub[6] = { l.input_z_layer, l.state_z_layer, l.input_r_layer, l.state_r_layer, l.input_h_layer, l.state_h_layer };
+        int k;
+        for (k = 0; k < 6; ++k) if (l.workspace_size < sub[k]->workspace_size) l.workspace_size = sub[k]->workspace_size;
+    }
     l.batch_normalize = batch_normalize;
 
 
@@ -110,14 +119,19 @@ layer make_gru_layer(int batch, int inputs, int outputs, int steps, int batch_no
 
 void update_gru_layer(layer l, int batch, float learning_rate, float momentum, float decay)
 {
-    update_connected_layer(*(l.input_layer), batch, learning_rate, momentum, decay);
-    update_connected_layer(*(l.self_layer), batch, learning_rate, momentum, decay);
-    update_connected_layer(*(l.output_layer), batch, learning_rate, momentum, decay);
+    /* the same six sub-layers as update_gru_layer_gpu (a GRU has no input_layer/self_layer/output_layer) */
+    update_connected_layer(*(l.input_r_layer), batch, learning_rate, momentum, decay);
+    update_connected_layer(*(l.input_z_layer), batch, learning_rate, momentum, decay);
+    update_connected_layer(*(l.input_h_layer), batch, learning_rate, momentum, decay);
+    update_connected_layer(*(l.state_r_layer), batch, learning_rate, momentum, decay);
+    update_connected_layer(*(l.state_z_layer), batch, learning_rate, momentum, decay);
+    update_connected_layer(*(l.state_h_layer), batch, learning_rate, momentum, decay);
 }
 
 void forward_gru_layer(layer l, network_state state)
 {
     network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -194,6 +208,107 @@ void forward_gru_layer(layer l, network_state state)
 
 void backward_gru_layer(layer l, network_state state)
 {
+    /* port of backward_gru_layer_gpu */
+    network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
+    s.train = state.train;
+    s.workspace = state.workspace;
+    int i;
+    const int n = l.outputs*l.batch;
+    layer input_z_layer = *(l.input_z_layer);
+    layer input_r_layer = *(l.input_r_layer);
+    layer input_h_layer = *(l.input_h_layer);
+
+    layer state_z_layer = *(l.state_z_layer);
+    layer state_r_layer = *(l.state_r_layer);
+    layer state_h_layer = *(l.state_h_layer);
+
+    increment_layer(&input_z_layer, l.steps - 1);
+    increment_layer(&input_r_layer, l.steps - 1);
+    increment_layer(&input_h_layer, l.steps - 1);
+
+    increment_layer(&state_z_layer, l.steps - 1);
+    increment_layer(&state_r_layer, l.steps - 1);
+    increment_layer(&state_h_layer, l.steps - 1);
+
+    state.input += l.inputs*l.batch*(l.steps-1);
+    if (state.delta) state.delta += l.inputs*l.batch*(l.steps-1);
+    l.output += n*(l.steps-1);
+    l.delta += n*(l.steps-1);
+    for (i = l.steps-1; i >= 0; --i) {
+        if (i != 0) copy_cpu(n, l.output - n, 1, l.prev_state, 1);
+        float *prev_delta = (i == 0) ? 0 : l.delta - n;
+
+        copy_cpu(n, input_z_layer.output, 1, l.z_cpu, 1);
+        axpy_cpu(n, 1, state_z_layer.output, 1, l.z_cpu, 1);
+
+        copy_cpu(n, input_r_layer.output, 1, l.r_cpu, 1);
+        axpy_cpu(n, 1, state_r_layer.output, 1, l.r_cpu, 1);
+
+        activate_array(l.z_cpu, n, LOGISTIC);
+        activate_array(l.r_cpu, n, LOGISTIC);
+
+        copy_cpu(n, input_h_layer.output, 1, l.h_cpu, 1);
+        axpy_cpu(n, 1, state_h_layer.output, 1, l.h_cpu, 1);
+
+        #ifdef USET
+        activate_array(l.h_cpu, n, TANH);
+        #else
+        activate_array(l.h_cpu, n, LOGISTIC);
+        #endif
+
+        weighted_delta_cpu(l.prev_state, l.h_cpu, l.z_cpu, prev_delta, input_h_layer.delta, input_z_layer.delta, n, l.delta);
+
+        #ifdef USET
+        gradient_array(l.h_cpu, n, TANH, input_h_layer.delta);
+        #else
+        gradient_array(l.h_cpu, n, LOGISTIC, input_h_layer.delta);
+        #endif
+
+        copy_cpu(n, input_h_layer.delta, 1, state_h_layer.delta, 1);
+
+        copy_cpu(n, l.prev_state, 1, l.forgot_state, 1);
+        mul_cpu(n, l.r_cpu, 1, l.forgot_state, 1);
+        fill_cpu(n, 0, l.forgot_delta, 1);
+
+        s.input = l.forgot_state;
+        s.delta = l.forgot_delta;
+
+        backward_connected_layer(state_h_layer, s);
+        if (prev_delta) mult_add_into_cpu(n, l.forgot_delta, l.r_cpu, prev_delta);
+        mult_add_into_cpu(n, l.forgot_delta, l.prev_state, input_r_layer.delta);
+
+        gradient_array(l.r_cpu, n, LOGISTIC, input_r_layer.delta);
+        copy_cpu(n, input_r_layer.delta, 1, state_r_layer.delta, 1);
+
+        gradient_array(l.z_cpu, n, LOGISTIC, input_z_layer.delta);
+        copy_cpu(n, input_z_layer.delta, 1, state_z_layer.delta, 1);
+
+        s.input = l.prev_state;
+        s.delta = prev_delta;
+
+        backward_connected_layer(state_r_layer, s);
+        backward_connected_layer(state_z_layer, s);
+
+        s.input = state.input;
+        s.delta = state.delta;
+
+        backward_connected_layer(input_h_layer, s);
+        backward_connected_layer(input_r_layer, s);
+        backward_connected_layer(input_z_layer, s);
+
+        state.input -= l.inputs*l.batch;
+        if (state.delta) state.delta -= l.inputs*l.batch;
+        l.output -= n;
+        l.delta -= n;
+        increment_layer(&input_z_layer, -1);
+        increment_layer(&input_r_layer, -1);
+        increment_layer(&input_h_layer, -1);
+
+        increment_layer(&state_z_layer, -1);
+        increment_layer(&state_r_layer, -1);
+        increment_layer(&state_h_layer, -1);
+    }
 }
 
 #ifdef GPU
@@ -219,6 +334,7 @@ void update_gru_layer_gpu(layer l, int batch, float learning_rate, float momentu
 void forward_gru_layer_gpu(layer l, network_state state)
 {
     network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;
@@ -296,6 +412,7 @@ void forward_gru_layer_gpu(layer l, network_state state)
 void backward_gru_layer_gpu(layer l, network_state state)
 {
     network_state s = {0};
+    s.net = state.net;   /* sub-layers need net.loss_scale (mixed precision) */
     s.train = state.train;
     s.workspace = state.workspace;
     int i;

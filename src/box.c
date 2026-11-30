@@ -1,3 +1,4 @@
+#include "dn_float.h"
 #include "box.h"
 #include "utils.h"
 #include <stdio.h>
@@ -156,6 +157,7 @@ float box_iou_kind(box a, box b, IOU_LOSS iou_kind)
         case GIOU: return box_giou(a, b);
         case DIOU: return box_diou(a, b);
         case CIOU: return box_ciou(a, b);
+        default: break;   /* MSE: plain IoU */
     }
     return box_iou(a, b);
 }
@@ -556,17 +558,17 @@ dxrep dx_box_iou(box pred, box truth, IOU_LOSS iou_loss) {
 #endif
 
 #ifdef DEBUG_NAN
-    if (isnan(dx.dt)) { printf("dt isnan\n"); }
-    if (isnan(dx.db)) { printf("db isnan\n"); }
-    if (isnan(dx.dl)) { printf("dl isnan\n"); }
-    if (isnan(dx.dr)) { printf("dr isnan\n"); }
+    if (dn_isnan(dx.dt)) { printf("dt isnan\n"); }
+    if (dn_isnan(dx.db)) { printf("db isnan\n"); }
+    if (dn_isnan(dx.dl)) { printf("dl isnan\n"); }
+    if (dn_isnan(dx.dr)) { printf("dr isnan\n"); }
 #endif
 
 //    // No update if 0 or nan
-//    if (dx.dt == 0 || isnan(dx.dt)) { dx.dt = 1; }
-//    if (dx.db == 0 || isnan(dx.db)) { dx.db = 1; }
-//    if (dx.dl == 0 || isnan(dx.dl)) { dx.dl = 1; }
-//    if (dx.dr == 0 || isnan(dx.dr)) { dx.dr = 1; }
+//    if (dx.dt == 0 || dn_isnan(dx.dt)) { dx.dt = 1; }
+//    if (dx.db == 0 || dn_isnan(dx.db)) { dx.db = 1; }
+//    if (dx.dl == 0 || dn_isnan(dx.dl)) { dx.dl = 1; }
+//    if (dx.dr == 0 || dn_isnan(dx.dr)) { dx.dr = 1; }
 //
 //#ifdef DEBUG_PRINTS
 //    printf("dx dt:%f (t: %f, p: %f)", dx.dt, gt_dt, p_dt);
@@ -809,6 +811,19 @@ void do_nms_obj(detection *dets, int total, int classes, float thresh)
     }
 }
 
+/* same greedy per-class NMS as before (boxes in descending order of the class score; a box suppresses every
+   later box of that class with IoU > thresh; box_iou unchanged), but each class only sorts and compares its own
+   candidates (score != 0) from a compact array, instead of qsorting the whole detection array per class and testing
+   every pair - O(classes * n^2) -> O(sum over classes of k_c^2). Detections are no longer left sorted by the score of
+   the last class (no caller relies on the order); ties keep the detection order. */
+typedef struct { float p; int i; } dn_nms_cand;
+static int dn_nms_cand_cmp(const void *pa, const void *pb)
+{
+    const dn_nms_cand *a = (const dn_nms_cand *)pa, *b = (const dn_nms_cand *)pb;
+    if (a->p != b->p) return a->p < b->p ? 1 : -1;
+    return a->i - b->i;
+}
+
 void do_nms_sort(detection *dets, int total, int classes, float thresh)
 {
     int i, j, k;
@@ -823,24 +838,29 @@ void do_nms_sort(detection *dets, int total, int classes, float thresh)
         }
     }
     total = k + 1;
+    if (total <= 0) return;
 
+    dn_nms_cand *c = (dn_nms_cand *)xcalloc(total, sizeof(dn_nms_cand));
+    box *b = (box *)xcalloc(total, sizeof(box));
     for (k = 0; k < classes; ++k) {
-        for (i = 0; i < total; ++i) {
-            dets[i].sort_class = k;
-        }
-        qsort(dets, total, sizeof(detection), nms_comparator_v3);
-        for (i = 0; i < total; ++i) {
-            //printf("  k = %d, \t i = %d \n", k, i);
-            if (dets[i].prob[k] == 0) continue;
-            box a = dets[i].bbox;
-            for (j = i + 1; j < total; ++j) {
-                box b = dets[j].bbox;
-                if (box_iou(a, b) > thresh) {
-                    dets[j].prob[k] = 0;
+        int n = 0;
+        for (i = 0; i < total; ++i) if (dets[i].prob[k] != 0) { c[n].p = dets[i].prob[k]; c[n].i = i; ++n; }
+        if (n < 2) continue;
+        qsort(c, n, sizeof(dn_nms_cand), dn_nms_cand_cmp);
+        for (i = 0; i < n; ++i) b[i] = dets[c[i].i].bbox;
+        for (i = 0; i < n; ++i) {
+            if (c[i].p == 0) continue;            /* suppressed */
+            const box a = b[i];
+            for (j = i + 1; j < n; ++j) {
+                if (c[j].p != 0 && box_iou(a, b[j]) > thresh) {
+                    c[j].p = 0;
+                    dets[c[j].i].prob[k] = 0;
                 }
             }
         }
     }
+    free(c);
+    free(b);
 }
 
 void do_nms(box *boxes, float **probs, int total, int classes, float thresh)
@@ -895,7 +915,9 @@ void diounms_sort(detection *dets, int total, int classes, float thresh, NMS_KIN
                 {
                     float sum_prob = pow(dets[i].prob[k], 2) + pow(dets[j].prob[k], 2);
                     float alpha_prob = pow(dets[i].prob[k], 2) / sum_prob;
+                    (void)alpha_prob;   /* -Wunused */
                     float beta_prob = pow(dets[j].prob[k], 2) / sum_prob;
+                    (void)beta_prob;   /* -Wunused */
                     //dets[i].bbox.x = (dets[i].bbox.x*alpha_prob + dets[j].bbox.x*beta_prob);
                     //dets[i].bbox.y = (dets[i].bbox.y*alpha_prob + dets[j].bbox.y*beta_prob);
                     //dets[i].bbox.w = (dets[i].bbox.w*alpha_prob + dets[j].bbox.w*beta_prob);
