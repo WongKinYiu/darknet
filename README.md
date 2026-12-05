@@ -3,6 +3,7 @@
 * Release **v1.0.0**: https://github.com/WongKinYiu/darknet/releases/tag/v1.0.0 (darknet weights and TensorRT engines of 222 models)
 * Change log: [`UPDATE_LOG.md`](UPDATE_LOG.md), all results: [`docs/XVER_RESULTS.md`](docs/XVER_RESULTS.md), [`docs/XVER_TRT_RESULTS.md`](docs/XVER_TRT_RESULTS.md), [`docs/XVER_SPEED.md`](docs/XVER_SPEED.md)
 * Based on [AlexeyAB/darknet](https://github.com/AlexeyAB/darknet)
+* This version not yet tested Windows installation.
 
 ## (neural networks for object detection)
 
